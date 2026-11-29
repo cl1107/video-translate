@@ -1,9 +1,16 @@
 import { ArrowDownToLine, ExternalLink } from 'lucide-react'
 import type { ReactNode } from 'react'
 
-import { APP_VERSION, nshDownloadUrl, nshReleaseUrl, releaseUrl } from '../site'
+import {
+  APP_VERSION,
+  LEGACY_APP_VERSION,
+  nshChecksumUrl,
+  nshDownloadUrl,
+  nshReleaseUrl,
+  releaseUrl,
+} from '../site'
 
-type Appearance = 'primary' | 'dark' | 'header'
+type Appearance = 'primary' | 'inverse' | 'header'
 
 type DownloadCtaProps = {
   appearance?: Appearance
@@ -14,9 +21,9 @@ type DownloadCtaProps = {
 }
 
 function buttonClass(appearance: Appearance): string {
-  if (appearance === 'dark') return 'button button-dark download-btn'
+  if (appearance === 'inverse') return 'btn btn--inverse download-btn'
   if (appearance === 'header') return 'header-download'
-  return 'button button-primary download-btn'
+  return 'btn btn--primary download-btn'
 }
 
 export function DownloadCta({
@@ -30,15 +37,17 @@ export function DownloadCta({
     <a
       className={buttonClass(appearance)}
       href={nshDownloadUrl}
-      aria-label="下载 macOS Apple Silicon 安装包"
+      aria-label={`下载 macOS Apple Silicon 安装包 v${APP_VERSION}`}
     >
-      <ArrowDownToLine size={compact ? 16 : 19} aria-hidden />
+      <ArrowDownToLine size={compact ? 15 : 18} aria-hidden />
       {compact ? (
-        '下载'
+        <span>
+          下载<span className="header-download__ver"> v{APP_VERSION}</span>
+        </span>
       ) : (
-        <span className="download-btn-text">
+        <span className="download-btn__text">
           <strong>下载 macOS 版</strong>
-          <small>Apple Silicon · v{APP_VERSION}</small>
+          <small>Apple Silicon · NSH v{APP_VERSION}</small>
         </span>
       )}
     </a>
@@ -47,7 +56,7 @@ export function DownloadCta({
   if (compact) {
     return (
       <div
-        className={['download-cta download-cta-compact', className]
+        className={['download-cta download-cta--compact', className]
           .filter(Boolean)
           .join(' ')}
       >
@@ -58,22 +67,32 @@ export function DownloadCta({
 
   return (
     <div
-      className={['download-cta', `download-cta-${appearance}`, className]
+      className={['download-cta', `download-cta--${appearance}`, className]
         .filter(Boolean)
         .join(' ')}
     >
-      <div className="download-cta-row">
+      <div className="download-cta__row">
         {downloadButton}
         {secondary}
       </div>
       {showHint && (
-        <div className="download-cta-meta">
-          <a className="download-other" href={nshReleaseUrl}>
-            版本说明与校验和
+        <div className="download-cta__meta">
+          <a className="meta-link" href={nshReleaseUrl}>
+            <span>v{APP_VERSION} 发布说明</span>
             <ExternalLink size={12} aria-hidden />
           </a>
-          <a className="download-other" href={releaseUrl}>
-            历史 Electron 版本
+          <span className="meta-sep" aria-hidden="true">
+            /
+          </span>
+          <a className="meta-link" href={nshChecksumUrl}>
+            <span>SHA256SUMS.txt</span>
+            <ExternalLink size={12} aria-hidden />
+          </a>
+          <span className="meta-sep" aria-hidden="true">
+            /
+          </span>
+          <a className="meta-link" href={releaseUrl}>
+            <span>历史 Electron v{LEGACY_APP_VERSION}</span>
             <ExternalLink size={12} aria-hidden />
           </a>
         </div>

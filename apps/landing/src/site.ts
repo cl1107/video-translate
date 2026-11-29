@@ -4,10 +4,11 @@ export const APP_VERSION = '0.9.1'
 export const LEGACY_APP_VERSION = '0.8.2'
 export const nshReleaseUrl = `https://github.com/cl1107/video-translate/releases/tag/v${APP_VERSION}`
 export const nshDownloadUrl = `https://github.com/cl1107/video-translate/releases/download/v${APP_VERSION}/video-translate-v${APP_VERSION}-mac-arm64-nsh.zip`
+export const nshChecksumUrl = `https://github.com/cl1107/video-translate/releases/download/v${APP_VERSION}/SHA256SUMS.txt`
 export const releaseUrl =
   'https://github.com/cl1107/video-translate/releases/tag/v0.8.2'
-export const repositoryUrl = 'https://github.com/cl1107/video-translate'
 export const siteUrl = 'https://cl1107.github.io/video-translate/'
+export const repositoryUrl = 'https://github.com/cl1107/video-translate'
 
 /** Vite base，始终以 / 结尾，例如 `/` 或 `/video-translate/` */
 export function getBaseUrl(): string {

@@ -73,6 +73,7 @@ type AppLinkProps = {
   className?: string
   children: ReactNode
   'aria-label'?: string
+  'aria-current'?: 'page' | 'step' | 'location' | 'date' | 'time' | boolean
   onClick?: () => void
 }
 

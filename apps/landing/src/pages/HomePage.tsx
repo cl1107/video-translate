@@ -2,496 +2,608 @@ import {
   ArrowRight,
   Bookmark,
   Check,
-  FilePlus2,
+  Cpu,
   FileText,
+  HardDrive,
   Languages,
+  Layers,
   Link2,
   ListChecks,
-  LockKeyhole,
   NotebookPen,
-  Play,
+  Radio,
   RotateCcw,
-  ScanLine,
-  Sparkles,
+  ShieldCheck,
   Subtitles,
-  WandSparkles,
+  Terminal,
   Waves,
 } from 'lucide-react'
-import type { CSSProperties } from 'react'
 import { useState } from 'react'
 
-import { GithubIcon } from '../components/GithubIcon'
 import { DownloadCta } from '../components/DownloadCta'
+import { GithubIcon } from '../components/GithubIcon'
 import { SiteFooter } from '../components/SiteFooter'
 import { SiteHeader } from '../components/SiteHeader'
+import { SpotlightSurface } from '../components/SpotlightSurface'
+import { WorkbenchShowcase } from '../components/WorkbenchShowcase'
 import { AppLink } from '../router'
-import { APP_VERSION, repositoryUrl, siteUrl } from '../site'
+import {
+  APP_VERSION,
+  LEGACY_APP_VERSION,
+  releaseUrl,
+  repositoryUrl,
+} from '../site'
 
-const translations = {
-  中文: '你的素材，始终留在自己的电脑里。',
-  English: 'Your footage always stays on your own computer.',
-  日本語: '映像素材は、いつも自分のパソコンの中に。',
+const architectureSpecs = [
+  {
+    icon: Layers,
+    code: 'APPKIT',
+    label: '桌面运行时',
+    title: 'Longbridge Native Shell 0.6.0',
+    detail:
+      '本机 AppKit 窗口与原生控件，彻底脱离 Electron / Chromium 封装，体积更轻、冷启动更利落。',
+  },
+  {
+    icon: Cpu,
+    code: 'SQLITE',
+    label: '核心引擎',
+    title: 'Rust 领域层 + 阶段检查点',
+    detail:
+      '任务状态、分段转录、术语表与阶段检查点由 Rust 直接管理，长视频中断后按成功块精确续跑。',
+  },
+  {
+    icon: Waves,
+    code: 'SENSEVOICE',
+    label: '语音识别',
+    title: '内置 sherpa-onnx Rust 绑定',
+    detail:
+      '应用内一键下载 SenseVoice（可选 Fun-ASR-Nano），无需安装 Python 环境或外部识别 CLI。',
+  },
+  {
+    icon: Terminal,
+    code: 'VT CLI',
+    label: '命令行同源',
+    title: '无窗口 vt 命令行',
+    detail:
+      '复用同一套处理流水线，支持 --json 结构化输出与 --share-desktop 共享桌面任务库与模型。',
+  },
+]
+
+type WorkflowStage = {
+  step: string
+  title: string
+  detail: string
+  engine: string
+  artifact: string
+  checkpoint: string
 }
 
-/** 字幕工作流 */
-const subtitleWorkflow = [
+const workflowTracks: Record<
+  'subtitle' | 'document',
   {
-    number: '01',
-    label: '导入视频',
-    detail: '本地文件、YouTube / B 站链接，或导入 SRT / VTT',
-    icon: Link2,
+    name: string
+    summary: string
+    outputs: string
+    stages: WorkflowStage[]
+  }
+> = {
+  subtitle: {
+    name: '字幕工作流',
+    summary:
+      '从本地文件、在线链接或已有 SRT/VTT 出发，支持零模型「仅提取原文」，也支持术语翻译、校对台精修与双语硬烧录。',
+    outputs: 'SRT · ASS · 硬字幕视频',
+    stages: [
+      {
+        step: '01',
+        title: '导入素材或已有字幕',
+        detail:
+          '拖入本地音视频、粘贴 yt-dlp 支持的在线链接，或直接导入已有 SRT / VTT 字幕文件进入校对。',
+        engine: '本地文件 / yt-dlp + Node 22+',
+        artifact: '任务元数据写入 SQLite',
+        checkpoint: '源路径与参数指纹锁定',
+      },
+      {
+        step: '02',
+        title: '平台字幕优先，缺失再识别',
+        detail:
+          '在线链接有匹配站内字幕时直接采用并跳过 ASR；否则由 FFmpeg 抽音分段并调用内置 sherpa-onnx 识别。',
+        engine: 'FFmpeg + 内置 sherpa-onnx',
+        artifact: '带毫秒时间轴的原文分段',
+        checkpoint: 'ASR 按成功块实时落盘',
+      },
+      {
+        step: '03',
+        title: '仅提取原文，或按术语翻译',
+        detail:
+          '选「仅提取原文」无需任何模型服务直接出稿；翻译模式结合术语库与相邻原文上下文，保持专有名词一致。',
+        engine: '可选 OpenAI 兼容 Endpoint',
+        artifact: '原文 / 译文双语分段表',
+        checkpoint: '润色与翻译分段可断点续跑',
+      },
+      {
+        step: '04',
+        title: '校对、单段重译与多格式导出',
+        detail:
+          '同步播放视频校对时间轴，检查空译/重叠/过长行，单段重译后导出原文、译文、双语 SRT/ASS 或烧录硬字幕。',
+        engine: 'NSH 校对台 + FFmpeg libass',
+        artifact: 'output/*.srt / *.ass / *.mp4',
+        checkpoint: '完整转录随时可跨工作流复用',
+      },
+    ],
   },
-  {
-    number: '02',
-    label: '获取原文',
-    detail: '平台字幕优先；无字幕再本地 ASR',
-    icon: Subtitles,
+  document: {
+    name: '文稿工作流',
+    summary:
+      '把课程、播客或访谈整理成结构清晰、带文末来源时间索引的 Markdown 阅读文稿，亦可直接复用字幕任务的完整转录。',
+    outputs: 'Markdown · 来源时间索引',
+    stages: [
+      {
+        step: '01',
+        title: '导入音视频或复用任务',
+        detail:
+          '导入本地音视频与在线链接，或从已完成字幕任务一键复用完整转录结果，免去重复等待。',
+        engine: '本地媒体 / yt-dlp / 已有任务',
+        artifact: '文稿任务记录',
+        checkpoint: '复用模式下直接跳过抽音与 ASR',
+      },
+      {
+        step: '02',
+        title: '获取准确原文转录',
+        detail:
+          '与字幕工作流共享同一套平台字幕探测与本机 SenseVoice / Fun-ASR-Nano 离线识别基建。',
+        engine: '内置 sherpa-onnx Rust 绑定',
+        artifact: '完整带时间戳转录文本',
+        checkpoint: '已成功识别块永久复用',
+      },
+      {
+        step: '03',
+        title: '整篇润色为结构化文稿',
+        detail:
+          '调用配置的润色模型对全文进行去口语化、拆分章节标题、梳理要点列表并保留关键信息。',
+        engine: '本机 Ollama / 远程兼容模型',
+        artifact: '结构化 Markdown 正文',
+        checkpoint: '润色阶段检查点独立落盘',
+      },
+      {
+        step: '04',
+        title: '导出带时间索引的 Markdown',
+        detail:
+          '文末自动附上来源时间索引方便回溯原视频；应用内支持直接预览、一键复制与打开产物目录。',
+        engine: 'NSH 文稿预览器',
+        artifact: 'output/*.md',
+        checkpoint: '支持随时回看或二次派生字幕',
+      },
+    ],
   },
-  {
-    number: '03',
-    label: '选择处理方式',
-    detail: '仅提取原文无需模型服务；也可翻译并按需润色',
-    icon: Languages,
-  },
-  {
-    number: '04',
-    label: '导出与校对',
-    detail: 'SRT / ASS / 硬字幕；对照媒体改稿、单段重译',
-    icon: ListChecks,
-  },
-]
+}
 
-/** 文稿工作流（独立入口） */
-const documentWorkflow = [
+const capabilityRows = [
   {
-    number: '01',
-    label: '导入音视频',
-    detail: '本地文件或在线链接，支持常见音视频格式',
     icon: Link2,
+    category: '在线导入',
+    title: '在线链接 + 平台字幕优先',
+    description:
+      '粘贴 YouTube、B 站等 yt-dlp 支持的链接（YouTube 需本机 Node.js 22+）。命中站内字幕直接采用并跳过本地 ASR；遇到需登录视频，可在设置中指定浏览器登录来源。',
+    note: '本地音视频 · yt-dlp 链接 · 已有 SRT / VTT',
   },
   {
-    number: '02',
-    label: '语音识别',
-    detail: '平台字幕优先；否则本地 SenseVoice ASR',
-    icon: Waves,
-  },
-  {
-    number: '03',
-    label: '整篇润色',
-    detail: '大模型整理结构：标题、分段、列表，不丢信息',
-    icon: NotebookPen,
-  },
-  {
-    number: '04',
-    label: '导出 Markdown',
-    detail: '生成 .md，文末带来源时间索引，预览可跳转',
     icon: FileText,
-  },
-]
-
-const waveformBars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123'
-  .split('')
-  .map(id => ({ id, height: id.charCodeAt(0) % 31 }))
-
-const features = [
-  {
-    icon: Link2,
-    eyebrow: 'URL IMPORT',
-    title: '链接也能一键处理',
+    category: '零配置起步',
+    title: '只要原文，无需模型服务',
     description:
-      '粘贴 YouTube、B 站等 yt-dlp 支持的链接，自动下载后进入字幕或文稿流水线。',
-  },
-  {
-    icon: Subtitles,
-    eyebrow: 'PLATFORM FIRST',
-    title: '平台字幕优先',
-    description:
-      '有站内人工或自动字幕时直接采用，跳过语音识别；没有字幕再走本地 ASR。',
-  },
-  {
-    icon: FileText,
-    eyebrow: 'ORIGINAL ONLY',
-    title: '只要原文，也能直接开始',
-    description:
-      '选择「仅提取原文」后，只生成原文 SRT，不启动翻译流程，也无需配置模型服务。',
-  },
-  {
-    icon: NotebookPen,
-    eyebrow: 'DOCUMENT MD',
-    title: '音视频整理成 Markdown',
-    description:
-      '独立「文稿」工作流：识别后整篇润色为结构化 MD，文末附时间定位来源索引。',
-  },
-  {
-    icon: ListChecks,
-    eyebrow: 'REVIEW',
-    title: '校对、术语与硬烧录',
-    description:
-      '对照媒体改原文/译文与时间轴，术语库固定译法；原文、译文、双语 SRT / ASS，可选硬字幕。',
-  },
-  {
-    icon: LockKeyhole,
-    eyebrow: 'LOCAL FIRST',
-    title: '素材不离开设备',
-    description:
-      '视频、音频与 ASR 始终在本机。配置在线模型服务时，只发送识别后的文本。',
-  },
-]
-
-const highlights = [
-  '字幕工作台 + 文稿整理',
-  '仅提取原文无需模型服务',
-  '校对 / 导入 / 术语库',
-  '断点恢复与结果复用',
-  '在线链接 / 本地文件',
-  '任务批量管理',
-]
-
-const releaseHighlights = [
-  {
-    icon: ListChecks,
-    title: '字幕校对工作台',
-    detail:
-      '同步播放媒体，对照修改原文、译文与时间轴；问题清单标出空译、重叠和过长行。',
-  },
-  {
-    icon: RotateCcw,
-    title: '阶段断点恢复',
-    detail:
-      '识别、润色、翻译按成功块落盘。恢复任务只补未完成部分，成功 ASR 块不重复推理。',
+      '在字幕工作流中选择「仅提取原文」，直接输出原文 SRT 文件，完全不调用任何 LLM Endpoint，也不需要填写 API Key。',
+    note: '需要翻译或文稿时，再接入 Ollama / LM Studio / 在线 API',
   },
   {
     icon: Bookmark,
-    title: '术语库与上下文',
-    detail: '设置中维护固定译法；翻译时带上相邻原文，但只输出当前段。',
+    category: '质量控制',
+    title: '术语库、相邻上下文与字幕校对台',
+    description:
+      '在设置中维护专有名词固定译法；翻译时带上前后相邻原文上下文，但只输出当前段。完成后进入校对台同步播放媒体、预览单段、排查空译/重叠/过长行，并针对单段重新翻译。',
+    note: '原文 / 译文 / 双语 SRT & ASS · 可选 FFmpeg 硬字幕',
   },
   {
-    icon: FilePlus2,
-    title: '导入与跨工作流复用',
-    detail:
-      '导入 SRT / VTT 直接校对；完整转录可生成字幕或文稿，换语言重译不必重新识别。',
+    icon: RotateCcw,
+    category: '稳定与复用',
+    title: '阶段断点恢复与跨工作流复用',
+    description:
+      '识别、润色与翻译按成功块落盘。任务暂停或异常中断后，恢复时复用与当前参数匹配的检查点，已成功的 ASR 块不重复推理。同一份完整转录可以一键转成文稿或换目标语言重译。',
+    note: '~/Library/Application Support/video-translate-nsh/',
   },
 ]
 
+const localBoundaryItems = [
+  'FFmpeg / FFprobe 音轨抽取、分段与硬字幕烧录在本机执行',
+  '内置 sherpa-onnx（SenseVoice / 可选 Fun-ASR-Nano）离线语音识别',
+  'SQLite 任务库、阶段检查点与 API Key 保存在本机目录',
+  '字幕与 Markdown 默认写入素材同级 output/（字幕可改为同目录）',
+]
+
+const networkBoundaryItems = [
+  '导入在线链接时，由 yt-dlp 访问对应视频站点下载媒体或平台字幕',
+  '在设置中点击「下载 SenseVoice」时拉取本地识别模型',
+  '配置远程 OpenAI 兼容服务时，仅发送待处理文本与必要提示词',
+  '接入本机 Ollama / LM Studio 时，文本翻译与文稿润色也可全程离线',
+]
+
 export function HomePage() {
-  const [language, setLanguage] = useState<keyof typeof translations>('中文')
+  const [activeTrack, setActiveTrack] = useState<'subtitle' | 'document'>(
+    'subtitle'
+  )
+  const [activeStepIdx, setActiveStepIdx] = useState<number>(1)
+
+  const track = workflowTracks[activeTrack]
+  const currentStage = track.stages[activeStepIdx] ?? track.stages[0]
 
   return (
-    <main>
+    <div className="page-shell">
       <SiteHeader variant="home" />
 
-      <section className="hero" id="top">
-        <div className="hero-glow" aria-hidden="true" />
-        <div className="hero-copy reveal reveal-one">
-          <p className="kicker">
-            <span /> 本地优先 · 字幕工作台 · 文稿整理
-          </p>
-          <h1>
-            让每段声音
-            <br />
-            <em>跨越语言。</em>
-          </h1>
-          <p className="hero-description">
-            本地文件或在线链接：提取原文
-            SRT、翻译字幕、校对与硬烧录，或把音视频整理成 Markdown
-            文稿。仅提取原文无需模型服务，素材默认留在你的电脑里。
-          </p>
-          <DownloadCta
-            appearance="primary"
-            secondary={
-              <a className="button button-ghost" href="#workflow">
-                看它如何工作
-                <ArrowRight size={18} />
-              </a>
-            }
-          />
-          <div className="platform-row">
-            <span>macOS Apple Silicon</span>
-            <i />
-            <small>开源 · 离线优先 · MIT</small>
-          </div>
-          <ul className="hero-highlights" aria-label="核心能力速览">
-            {highlights.map(item => (
-              <li key={item}>
-                <Check size={13} strokeWidth={2.6} />
-                {item}
-              </li>
-            ))}
-          </ul>
-        </div>
+      <main>
+        {/* 1. 首屏：暗室酸绿聚光灯舞台 + 实时声纹工作台 */}
+        <section className="hero-section" id="top">
+          <div className="hero-stage-glow" aria-hidden="true" />
+          <div className="container">
+            <div className="hero-header">
+              <div className="hero-copy">
+                <p className="hero-badge">
+                  <Radio size={13} aria-hidden />
+                  <span>Native Shell 原生重构</span>
+                  <i aria-hidden="true" />
+                  <span>v{APP_VERSION} · macOS Apple Silicon</span>
+                </p>
+                <h1>
+                  把音视频变成
+                  <br />
+                  可校对的<em>字幕与文稿</em>。
+                </h1>
+                <p className="hero-lead">
+                  基于 Longbridge Native Shell 与 Rust 重写，彻底脱离
+                  Electron。本地文件与在线链接共用同一套本机识别基建，完成双语字幕校对、带时间索引的
+                  Markdown 文稿整理，并附带同源命令行 <code>vt</code>。
+                </p>
 
-        <div className="studio-shell reveal reveal-two">
-          <div className="studio-topbar">
-            <div className="window-dots" aria-hidden="true">
-              <span />
-              <span />
-              <span />
-            </div>
-            <span>interview-final.mp4</span>
-            <span className="local-pill">
-              <LockKeyhole size={12} /> LOCAL
-            </span>
-          </div>
-          <div className="studio-canvas">
-            <div className="video-frame">
-              <div className="frame-grid" />
-              <div className="subject-shape" aria-hidden="true">
-                <span />
+                <DownloadCta
+                  appearance="primary"
+                  secondary={
+                    <>
+                      <a className="btn btn--secondary" href="#workflow">
+                        <span>探索双工作流</span>
+                        <ArrowRight size={16} aria-hidden />
+                      </a>
+                      <AppLink className="btn btn--quiet" to="/docs">
+                        安装与配置文档
+                      </AppLink>
+                    </>
+                  }
+                />
               </div>
-              <button
-                className="play-button"
-                type="button"
-                aria-label="播放演示视频"
+
+              <dl className="hero-facts" aria-label="核心运行规格">
+                <div>
+                  <dt>桌面运行时</dt>
+                  <dd>NSH 0.6.0 · Rust + AppKit</dd>
+                </div>
+                <div>
+                  <dt>语音识别</dt>
+                  <dd>内置 sherpa-onnx（无 Python）</dd>
+                </div>
+                <div>
+                  <dt>命令行</dt>
+                  <dd>
+                    <code>vt</code> 同源流水线 · JSON 输出
+                  </dd>
+                </div>
+                <div>
+                  <dt>开源协议</dt>
+                  <dd>MIT · 无需账号 · 离线优先</dd>
+                </div>
+              </dl>
+            </div>
+
+            <div className="hero-stage">
+              <SpotlightSurface className="workbench-spotlight">
+                <WorkbenchShowcase />
+              </SpotlightSurface>
+            </div>
+          </div>
+        </section>
+
+        {/* 2. 指针聚光灯架构矩阵：Native Shell + Rust 底层跃迁 */}
+        <section
+          className="band band--console scroll-stage"
+          id="architecture"
+          aria-labelledby="arch-heading"
+        >
+          <div className="container">
+            <div className="band-header band-header--split">
+              <h2 id="arch-heading">
+                为原生效率彻底重写，
+                <br />
+                一份 <em>Rust 核心</em>驱动界面与终端。
+              </h2>
+              <p>
+                v0.9 系列将应用全面迁移至 Longbridge Native Shell mixed
+                架构：界面渲染交给本机 AppKit，SQLite 任务库、sherpa-onnx
+                识别与分段流水线全部收敛到 Rust。其他平台的历史 Electron
+                安装包保留在{' '}
+                <a href={releaseUrl}>v{LEGACY_APP_VERSION} 发布页</a>。
+              </p>
+            </div>
+
+            <SpotlightSurface className="spec-spotlight">
+              <div className="spec-grid">
+                {architectureSpecs.map(
+                  ({ icon: Icon, code, label, title, detail }) => (
+                    <article className="spec-cell" key={title}>
+                      <div className="spec-cell__top">
+                        <span className="spec-cell__icon">
+                          <Icon size={17} strokeWidth={1.85} aria-hidden />
+                        </span>
+                        <span className="spec-cell__label">{label}</span>
+                        <span className="spec-cell__code">{code}</span>
+                      </div>
+                      <h3>{title}</h3>
+                      <p>{detail}</p>
+                    </article>
+                  )
+                )}
+              </div>
+            </SpotlightSurface>
+          </div>
+        </section>
+
+        {/* 3. 互动式双工作流渲染管线 */}
+        <section
+          className="band band--pipeline scroll-stage"
+          id="workflow"
+          aria-labelledby="workflow-heading"
+        >
+          <div className="container">
+            <div className="pipeline-head">
+              <div className="band-header">
+                <h2 id="workflow-heading">两条独立工作流，各自四步交付。</h2>
+                <p>
+                  切换轨道并点击任意阶段节点，查看 NSH
+                  流水线的底层引擎、产物与断点检查点策略。
+                </p>
+              </div>
+
+              <div
+                className="track-switcher"
+                role="group"
+                aria-label="切换工作流演示轨道"
               >
-                <Play size={18} fill="currentColor" />
-              </button>
-              <div className="subtitle-preview">
-                <span key={language} className="subtitle-preview-text">
-                  {translations[language]}
+                <button
+                  type="button"
+                  className={
+                    activeTrack === 'subtitle'
+                      ? 'track-btn is-active'
+                      : 'track-btn'
+                  }
+                  aria-pressed={activeTrack === 'subtitle'}
+                  onClick={() => {
+                    setActiveTrack('subtitle')
+                    setActiveStepIdx(1)
+                  }}
+                >
+                  <Subtitles size={16} aria-hidden />
+                  <span>字幕工作流</span>
+                </button>
+                <button
+                  type="button"
+                  className={
+                    activeTrack === 'document'
+                      ? 'track-btn is-active'
+                      : 'track-btn'
+                  }
+                  aria-pressed={activeTrack === 'document'}
+                  onClick={() => {
+                    setActiveTrack('document')
+                    setActiveStepIdx(2)
+                  }}
+                >
+                  <NotebookPen size={16} aria-hidden />
+                  <span>文稿工作流</span>
+                </button>
+              </div>
+            </div>
+
+            <SpotlightSurface className="pipeline-console">
+              <div className="pipeline-console__bar">
+                <div className="pipeline-console__title">
+                  <strong>{track.name}</strong>
+                  <span>{track.summary}</span>
+                </div>
+                <span className="pipeline-console__outputs">
+                  {track.outputs}
                 </span>
               </div>
-              <span className="timecode">00:01:24:18</span>
-              <span className="source-pill">
-                <Link2 size={11} />
-                youtube.com/…
-              </span>
+
+              <div className="pipeline-nodes">
+                {track.stages.map((stage, idx) => {
+                  const selected = idx === activeStepIdx
+                  return (
+                    <button
+                      key={`${activeTrack}-${stage.step}`}
+                      type="button"
+                      className={
+                        selected ? 'pipeline-node is-selected' : 'pipeline-node'
+                      }
+                      aria-pressed={selected}
+                      onClick={() => setActiveStepIdx(idx)}
+                    >
+                      <div className="pipeline-node__head">
+                        <span className="pipeline-node__num">{stage.step}</span>
+                        <span
+                          className="pipeline-node__dot"
+                          aria-hidden="true"
+                        />
+                      </div>
+                      <h3>{stage.title}</h3>
+                      <p>{stage.detail}</p>
+                    </button>
+                  )
+                })}
+              </div>
+
+              <div className="pipeline-inspector" aria-live="polite">
+                <div>
+                  <span className="inspector-label">阶段执行引擎</span>
+                  <strong>{currentStage.engine}</strong>
+                </div>
+                <div>
+                  <span className="inspector-label">输出产物</span>
+                  <strong>{currentStage.artifact}</strong>
+                </div>
+                <div>
+                  <span className="inspector-label">检查点与复用策略</span>
+                  <strong className="inspector-accent">
+                    {currentStage.checkpoint}
+                  </strong>
+                </div>
+              </div>
+            </SpotlightSurface>
+
+            <div className="workflow-bridge">
+              <div className="workflow-bridge__item">
+                <RotateCcw size={18} aria-hidden />
+                <div>
+                  <strong>阶段断点续跑</strong>
+                  <p>
+                    识别、润色与翻译按成功块落盘；暂停或重启后复用匹配检查点，已识别块不重复推理。
+                  </p>
+                </div>
+              </div>
+              <div className="workflow-bridge__item">
+                <Languages size={18} aria-hidden />
+                <div>
+                  <strong>跨工作流复用转录</strong>
+                  <p>
+                    完整识别结果可一键新建文稿或换目标语言重译，同一条视频只需跑一次
+                    ASR。
+                  </p>
+                </div>
+              </div>
             </div>
-            <fieldset className="language-switcher">
-              <legend className="sr-only">字幕语言</legend>
-              {(
-                Object.keys(translations) as Array<keyof typeof translations>
-              ).map(item => (
-                <button
-                  className={item === language ? 'active' : undefined}
-                  key={item}
-                  type="button"
-                  onClick={() => setLanguage(item)}
-                >
-                  {item}
-                </button>
-              ))}
-            </fieldset>
-            <div className="timeline">
-              <div className="timeline-head">
-                <span>平台字幕 / 跳过 ASR</span>
-                <span>01:42</span>
-              </div>
-              <div className="waveform" aria-hidden="true">
-                {waveformBars.map((bar, index) => (
-                  <span
-                    key={bar.id}
-                    style={
-                      {
-                        '--wave': bar.height,
-                        '--i': index % 12,
-                      } as CSSProperties
-                    }
-                  />
-                ))}
-                <i />
-              </div>
-              <div className="caption-track">
-                <span>00:58</span>
-                <strong>有字幕直接译 · 无字幕再识别</strong>
-                <span>01:05</span>
-              </div>
+          </div>
+        </section>
+
+        {/* 4. 能力明细（规则行矩阵）+ 隐私边界控制台 */}
+        <section
+          className="band band--ledger scroll-stage"
+          id="capabilities"
+          aria-labelledby="cap-heading"
+        >
+          <div className="container">
+            <div className="band-header band-header--split">
+              <h2 id="cap-heading">不止更快，更把每一处交付细节做扎实。</h2>
+              <p>
+                从仅提取原文的零模型路径，到对照视频逐段校对、单段重译与 CLI
+                自动化，每项能力都瞄准真实长视频处理场景。
+              </p>
             </div>
-          </div>
-          <div className="floating-card status-card is-live">
-            <ScanLine size={17} />
-            <div>
-              <span>原文字幕</span>
-              <strong>无需模型服务</strong>
-            </div>
-            <i>
-              <span />
-            </i>
-          </div>
-          <div className="floating-card privacy-card is-live">
-            <Check size={16} />
-            视频未上传云端
-          </div>
-          <div className="floating-card url-card is-live">
-            <WandSparkles size={15} />
-            实际语言 → 文件名
-          </div>
-        </div>
-      </section>
 
-      <div className="marquee" aria-hidden="true">
-        <div>
-          在线链接下载 <Sparkles size={16} /> 平台字幕优先{' '}
-          <Sparkles size={16} />
-          本地语音识别 <Sparkles size={16} /> 字幕校对 <Sparkles size={16} />
-          术语库 <Sparkles size={16} /> 断点恢复 <Sparkles size={16} />
-          Markdown 文稿 <Sparkles size={16} /> 双语硬字幕 <Sparkles size={16} />{' '}
-          仅提取原文 <Sparkles size={16} />
-          在线链接下载 <Sparkles size={16} /> 平台字幕优先{' '}
-          <Sparkles size={16} />
-          本地语音识别
-        </div>
-      </div>
-
-      <section
-        className="section release-section"
-        aria-labelledby="release-title"
-      >
-        <div className="release-heading">
-          <p>NSH 原生工作台 · v{APP_VERSION}</p>
-          <h2 id="release-title">字幕与文稿，迁入原生工作台。</h2>
-          <span>
-            当前源码使用 Longbridge Native
-            Shell，提供校对、阶段断点与跨工作流复用。macOS Apple Silicon
-            可直接下载安装。
-          </span>
-        </div>
-        <div className="release-list">
-          {releaseHighlights.map(({ icon: Icon, title, detail }) => (
-            <article key={title}>
-              <Icon size={20} strokeWidth={1.8} />
-              <div>
-                <h3>{title}</h3>
-                <p>{detail}</p>
-              </div>
-            </article>
-          ))}
-        </div>
-      </section>
-
-      <section className="section features-section" id="features">
-        <div className="section-heading">
-          <h2>
-            字幕与文稿，
-            <br />
-            <span>两条本地流水线，一套隐私边界。</span>
-          </h2>
-        </div>
-        <div className="feature-grid feature-grid-six">
-          {features.map(({ icon: Icon, eyebrow, title, description }) => (
-            <article className="feature-card" key={title}>
-              <Icon size={27} strokeWidth={1.7} />
-              <p>{eyebrow}</p>
-              <h3>{title}</h3>
-              <span>{description}</span>
-            </article>
-          ))}
-        </div>
-      </section>
-
-      <section className="section workflow-section" id="workflow">
-        <div className="workflow-intro">
-          <h2>两条工作流，各自四步完成。</h2>
-          <p>
-            顶栏切换「字幕」或「文稿」：字幕线可仅提取原文、翻译、校对与导出；文稿线把识别结果整篇润色为
-            Markdown。完整转录可跨工作流复用，不必重新识别。
-          </p>
-        </div>
-        <div className="workflow-dual">
-          <div className="workflow-track">
-            <h3 className="workflow-track-title">
-              <Subtitles size={18} strokeWidth={1.8} />
-              字幕工作流
-            </h3>
-            <div className="workflow-list">
-              {subtitleWorkflow.map(item => {
-                const Icon = item.icon
-                return (
-                  <article key={`sub-${item.number}`}>
-                    <span>{item.number}</span>
-                    <div>
-                      <h3>{item.label}</h3>
-                      <p>{item.detail}</p>
+            <div className="capability-ledger">
+              {capabilityRows.map(
+                ({ icon: Icon, category, title, description, note }) => (
+                  <article className="ledger-row" key={title}>
+                    <div className="ledger-row__left">
+                      <span className="ledger-row__cat">
+                        <Icon size={15} aria-hidden />
+                        {category}
+                      </span>
+                      <h3>{title}</h3>
                     </div>
-                    <Icon size={22} strokeWidth={1.7} />
+                    <div className="ledger-row__right">
+                      <p>{description}</p>
+                      <span className="ledger-row__note">{note}</span>
+                    </div>
                   </article>
                 )
-              })}
+              )}
+            </div>
+
+            <SpotlightSurface className="boundary-panel">
+              <div id="privacy">
+                <div className="boundary-panel__intro">
+                  <span className="boundary-tag">
+                    <ShieldCheck size={15} aria-hidden />
+                    数据与隐私边界
+                  </span>
+                  <h3>媒体留在你的电脑里，联网范围透明可控。</h3>
+                  <p>
+                    不设账号系统，无内置付费额度。所有音视频文件、任务数据库和导出产物都落在你自己的磁盘路径中，开源代码随时可审查。
+                  </p>
+                </div>
+
+                <div className="boundary-columns">
+                  <div className="boundary-box boundary-box--local">
+                    <h4>
+                      <HardDrive size={16} aria-hidden />
+                      <span>本机完成</span>
+                    </h4>
+                    <ul>
+                      {localBoundaryItems.map(item => (
+                        <li key={item}>
+                          <Check size={15} aria-hidden />
+                          <span>{item}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <div className="boundary-box boundary-box--net">
+                    <h4>
+                      <ListChecks size={16} aria-hidden />
+                      <span>仅在需要时联网</span>
+                    </h4>
+                    <ul>
+                      {networkBoundaryItems.map(item => (
+                        <li key={item}>
+                          <Check size={15} aria-hidden />
+                          <span>{item}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              </div>
+            </SpotlightSurface>
+          </div>
+        </section>
+
+        {/* 5. 酸绿满幅聚光灯终章 CTA */}
+        <section className="cta-band" aria-labelledby="cta-heading">
+          <div className="container cta-band__inner">
+            <div className="cta-band__copy">
+              <h2 id="cta-heading">下一条字幕或文稿，从本机开始。</h2>
+              <p>
+                下载 macOS Apple Silicon 原生包，装好 FFmpeg
+                即可提取原文，或接入模型完成完整双语字幕与 Markdown 整理。
+              </p>
+            </div>
+
+            <div className="cta-band__actions">
+              <DownloadCta
+                appearance="inverse"
+                secondary={
+                  <>
+                    <AppLink className="btn btn--acid-outline" to="/docs">
+                      阅读安装文档
+                    </AppLink>
+                    <a className="btn btn--acid-outline" href={repositoryUrl}>
+                      <GithubIcon size={17} />
+                      <span>查看源码</span>
+                    </a>
+                  </>
+                }
+              />
             </div>
           </div>
-          <div className="workflow-track">
-            <h3 className="workflow-track-title">
-              <NotebookPen size={18} strokeWidth={1.8} />
-              文稿工作流
-            </h3>
-            <div className="workflow-list">
-              {documentWorkflow.map(item => {
-                const Icon = item.icon
-                return (
-                  <article key={`doc-${item.number}`}>
-                    <span>{item.number}</span>
-                    <div>
-                      <h3>{item.label}</h3>
-                      <p>{item.detail}</p>
-                    </div>
-                    <Icon size={22} strokeWidth={1.7} />
-                  </article>
-                )
-              })}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section className="section privacy-section" id="privacy">
-        <div className="privacy-visual" aria-hidden="true">
-          <div className="orbit orbit-one" />
-          <div className="orbit orbit-two" />
-          <div className="privacy-core">
-            <LockKeyhole size={33} />
-            <span>100%</span>
-            <small>LOCAL</small>
-          </div>
-          <span className="orbit-label label-one">视频文件</span>
-          <span className="orbit-label label-two">语音文本</span>
-          <span className="orbit-label label-three">翻译结果</span>
-        </div>
-        <div className="privacy-copy">
-          <h2>你的素材，只属于你的设备。</h2>
-          <p>
-            视频翻译助手以离线工作流为核心。数据库、临时音频、识别文本、字幕与
-            Markdown
-            文稿都保存在本机路径中。配置在线模型服务时，只发送识别后的文本与必要提示词。
-          </p>
-          <ul>
-            <li>
-              <Check size={16} /> 无需注册账号
-            </li>
-            <li>
-              <Check size={16} /> 无强制在线 API 额度
-            </li>
-            <li>
-              <Check size={16} /> 开源代码可审查
-            </li>
-          </ul>
-        </div>
-      </section>
-
-      <section className="cta-section">
-        <div className="cta-lines" aria-hidden="true" />
-        <p>READY WHEN YOU ARE</p>
-        <h2>下一条字幕或文稿，从本地开始。</h2>
-        <DownloadCta
-          appearance="dark"
-          className="cta-download"
-          secondary={
-            <>
-              <AppLink className="button button-outline" to="/docs">
-                阅读安装文档
-              </AppLink>
-              <a className="button button-outline" href={repositoryUrl}>
-                <GithubIcon size={19} />
-                查看源代码
-              </a>
-            </>
-          }
-        />
-        <span>
-          v{APP_VERSION} · MIT License · macOS Apple Silicon ·{' '}
-          <a href={siteUrl}>官网</a>
-        </span>
-      </section>
+        </section>
+      </main>
 
       <SiteFooter />
-    </main>
+    </div>
   )
 }
