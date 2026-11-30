@@ -25,7 +25,7 @@ use crate::domain::{
         AbortFlag, PipelineHooks, Runtime, can_reuse_transcript, create_reused_task,
         create_task_from_input, regenerate_subtitles, retranslate_segment, run_task,
     },
-    settings::{AppSettings, parse_settings_json},
+    settings::{AppSettings, LEGACY_LLM_SERVICE_ID, parse_settings_json},
     system_check::{self, CheckResult},
 };
 
@@ -167,11 +167,54 @@ fn current_app_bundle_or_exe() -> Option<PathBuf> {
     Some(bundle.unwrap_or(exe))
 }
 
+fn open_local_path(target: &Path, reveal: bool) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = std::process::Command::new("open");
+        if reveal && target.is_file() {
+            cmd.arg("-R");
+        }
+        cmd.arg(target)
+            .spawn()
+            .map(|_| ())
+            .map_err(|err| err.to_string())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if reveal && target.is_file() {
+            std::process::Command::new("explorer")
+                .arg(format!("/select,{}", target.to_string_lossy()))
+                .spawn()
+                .map(|_| ())
+                .map_err(|err| err.to_string())
+        } else {
+            std::process::Command::new("cmd")
+                .args(["/C", "start", "", &target.to_string_lossy()])
+                .spawn()
+                .map(|_| ())
+                .map_err(|err| err.to_string())
+        }
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        let open_target = if reveal && target.is_file() {
+            target.parent().unwrap_or(target)
+        } else {
+            target
+        };
+        std::process::Command::new("xdg-open")
+            .arg(open_target)
+            .spawn()
+            .map(|_| ())
+            .map_err(|err| err.to_string())
+    }
+}
+
 fn load_settings() -> AppSettings {
     fs::read_to_string(settings_path())
         .ok()
         .map(|raw| parse_settings_json(&raw))
-        .unwrap_or_default()
+        .unwrap_or_else(|| AppSettings::default().with_model_routes())
 }
 
 fn persist(task: &TranslationTask) -> Result<(), String> {
@@ -181,21 +224,11 @@ fn persist(task: &TranslationTask) -> Result<(), String> {
 fn run_pipeline_now(
     task: TranslationTask,
     settings: AppSettings,
-    api_key: String,
+    api_keys: (String, String),
     flag: Arc<AbortFlag>,
     on_event: impl Fn(TranslationTask) + Send + 'static,
 ) -> Result<TranslationTask, String> {
-    let runtime = match Runtime::for_task(&settings, &task, &api_key) {
-        Ok(runtime) => runtime,
-        Err(err) => {
-            let mut task = task;
-            task.status = TaskStatus::Failed;
-            task.error_message = Some(err.clone());
-            task.logs.push(append_log("error", &err, None));
-            task.updated_at = crate::domain::model::now();
-            return Ok(task);
-        }
-    };
+    let runtime = Runtime::for_task(&settings, &task, &api_keys.0, &api_keys.1);
     let mut hooks = PipelineHooks {
         on_event: Box::new(move |event| on_event(event.task)),
     };
@@ -344,8 +377,6 @@ impl Workspace {
         };
         next.selected_llm_service_id = service.id;
         next.llm_base_url = service.llm_base_url;
-        next.translate_model = service.translate_model;
-        next.polish_model = service.polish_model;
         self.write_settings(next);
     }
 
@@ -360,6 +391,8 @@ impl Workspace {
                 llm_base_url: String::new(),
                 translate_model: String::new(),
                 polish_model: String::new(),
+                translate_thinking: Default::default(),
+                polish_thinking: Default::default(),
             });
         self.write_settings(next);
         self.select_service(id);
@@ -374,12 +407,19 @@ impl Workspace {
             return;
         }
         let id = next.selected_llm_service_id.clone();
+        if [&next.translate_route, &next.polish_route]
+            .into_iter()
+            .flatten()
+            .any(|route| route.service_id == id)
+        {
+            self.set_message_inner("此服务商仍在使用，请先为翻译或润色选择其他服务商".into());
+            self.notify();
+            return;
+        }
         next.llm_services.retain(|s| s.id != id);
         let fallback = next.llm_services[0].clone();
         next.selected_llm_service_id = fallback.id;
         next.llm_base_url = fallback.llm_base_url;
-        next.translate_model = fallback.translate_model;
-        next.polish_model = fallback.polish_model;
         {
             let mut ws = self.state.lock().expect("workspace");
             ws.api_keys.remove(&id);
@@ -770,10 +810,10 @@ impl Workspace {
         let Some(task) = this.with(|ws| ws.task_by_id(&task_id)) else {
             return;
         };
-        let api_key = this.with(|ws| ws.task_api_key(&task));
+        let api_keys = this.with(|ws| ws.task_api_keys(&task));
         let version = task.updated_at;
         let result = blocking(move || {
-            let runtime = Runtime::for_task(&settings, &task, &api_key)?;
+            let runtime = Runtime::for_task(&settings, &task, &api_keys.0, &api_keys.1);
             let completer = runtime
                 .completer
                 .ok_or_else(|| "翻译需要模型服务或模拟翻译".to_string())?;
@@ -890,20 +930,60 @@ impl Workspace {
     }
 
     /// 获取当前服务返回的完整模型列表。
-    pub async fn list_models(this: Instance<Self>) -> Result<Vec<String>, String> {
-        let (url, key) = this.with(Self::model_credentials);
+    pub async fn list_models(
+        this: Instance<Self>,
+        service_id: String,
+    ) -> Result<Vec<String>, String> {
+        let (url, key) = this.with(|ws| {
+            let state = ws.state.lock().expect("workspace");
+            let service = state
+                .settings
+                .service(&service_id)
+                .ok_or("模型服务商不存在")?;
+            let key = state.api_keys.get(&service_id).cloned().unwrap_or_default();
+            Ok::<_, String>((service.llm_base_url.clone(), key))
+        })?;
         blocking(move || crate::domain::llm::list_models(&url, &key))
             .await
             .map_err(|err| err.to_string())?
     }
 
     /// 使用与正式任务相同的请求，测试指定模型能否返回文本。
-    pub async fn test_model(this: Instance<Self>, model: String) -> Result<(), String> {
+    pub async fn test_model(this: Instance<Self>, polish: bool) -> Result<(), String> {
         use crate::domain::llm::{Completer, OpenAiCompleter};
 
-        let (url, key) = this.with(Self::model_credentials);
+        let (url, key, model, thinking) = this.with(|ws| {
+            let state = ws.state.lock().expect("workspace");
+            let options = state.settings.to_runtime(
+                SubtitleProcessingMode::Translate,
+                false,
+                SubtitleBurnMode::Original,
+            );
+            let translate_id = options
+                .llm_service_id
+                .as_deref()
+                .unwrap_or(LEGACY_LLM_SERVICE_ID);
+            let (id, url, model, thinking) = if polish {
+                (
+                    options.polish_service_id.as_deref().unwrap_or(translate_id),
+                    options.polish_base_url.unwrap_or(options.llm_base_url),
+                    options.polish_model,
+                    options.polish_thinking,
+                )
+            } else {
+                (
+                    translate_id,
+                    options.llm_base_url,
+                    options.translate_model,
+                    options.translate_thinking,
+                )
+            };
+            let key = state.api_keys.get(id).cloned().unwrap_or_default();
+            (url, key, model, thinking)
+        });
         blocking(move || {
             OpenAiCompleter::new(&url, &key, &model)?
+                .with_thinking(thinking, thinking)
                 .complete(
                     "你是视频翻译助手。请按要求只输出译文。",
                     "把 Hello 翻译成中文。",
@@ -963,6 +1043,36 @@ impl Workspace {
         #[cfg(not(target_os = "macos"))]
         {
             self.set_message_inner("当前系统不支持在 Finder 中显示应用".into());
+            self.notify();
+        }
+    }
+
+    /// 用系统默认应用打开本地文件或目录（如烧录后的视频、字幕或产物目录）。
+    pub fn open_path(&self, path: String) {
+        let target = PathBuf::from(path.trim());
+        if path.trim().is_empty() || !target.exists() {
+            self.set_message_inner(format!("文件或目录不存在: {}", path.trim()));
+            self.notify();
+            return;
+        }
+        let result = open_local_path(&target, false);
+        if let Err(err) = result {
+            self.set_message_inner(format!("无法打开路径: {err}"));
+            self.notify();
+        }
+    }
+
+    /// 在系统文件管理器中定位文件或打开目录。
+    pub fn reveal_path(&self, path: String) {
+        let target = PathBuf::from(path.trim());
+        if path.trim().is_empty() || !target.exists() {
+            self.set_message_inner(format!("文件或目录不存在: {}", path.trim()));
+            self.notify();
+            return;
+        }
+        let result = open_local_path(&target, true);
+        if let Err(err) = result {
+            self.set_message_inner(format!("无法在文件管理器中显示: {err}"));
             self.notify();
         }
     }
@@ -1055,16 +1165,6 @@ impl Workspace {
 }
 
 impl Workspace {
-    fn model_credentials(&self) -> (String, String) {
-        let state = self.state.lock().expect("workspace");
-        let key = state
-            .api_keys
-            .get(&state.settings.selected_llm_service_id)
-            .cloned()
-            .unwrap_or_default();
-        (state.settings.llm_base_url.clone(), key)
-    }
-
     fn snapshot_value(&self) -> nsh_core::JsonValue {
         build_snapshot(&self.state)
     }
@@ -1088,8 +1188,6 @@ impl Workspace {
             .find(|s| s.id == next.selected_llm_service_id)
         {
             service.llm_base_url = next.llm_base_url.clone();
-            service.translate_model = next.translate_model.clone();
-            service.polish_model = next.polish_model.clone();
         }
         let result = paths::ensure_dir(&paths::data_dir())
             .map_err(|e| e.to_string())
@@ -1138,19 +1236,33 @@ impl Workspace {
             .cloned()
     }
 
-    fn task_api_key(&self, task: &TranslationTask) -> String {
-        let id = task
+    fn task_api_keys(&self, task: &TranslationTask) -> (String, String) {
+        let state = self.state.lock().expect("workspace");
+        let key_for = |id, endpoint| {
+            let service_matches = state.settings.service(id).is_some_and(|service| {
+                crate::domain::llm::normalize_base_url(&service.llm_base_url)
+                    == crate::domain::llm::normalize_base_url(endpoint)
+            });
+            if service_matches {
+                state.api_keys.get(id).cloned().unwrap_or_default()
+            } else {
+                String::new()
+            }
+        };
+        let translate_id = task
             .options
             .llm_service_id
             .as_deref()
-            .unwrap_or(crate::domain::settings::LEGACY_LLM_SERVICE_ID);
-        self.state
-            .lock()
-            .expect("workspace")
-            .api_keys
-            .get(id)
-            .cloned()
-            .unwrap_or_default()
+            .unwrap_or(LEGACY_LLM_SERVICE_ID);
+        let translate_key = key_for(translate_id, &task.options.llm_base_url);
+        let polish_key = match (
+            &task.options.polish_service_id,
+            &task.options.polish_base_url,
+        ) {
+            (Some(id), Some(url)) => key_for(id, url),
+            _ => translate_key.clone(),
+        };
+        (translate_key, polish_key)
     }
 
     fn visible_tasks(&self) -> Vec<TranslationTask> {
@@ -1209,7 +1321,12 @@ impl Workspace {
     fn take_start(
         &self,
         id: String,
-    ) -> Option<(TranslationTask, AppSettings, String, Arc<AbortFlag>)> {
+    ) -> Option<(
+        TranslationTask,
+        AppSettings,
+        (String, String),
+        Arc<AbortFlag>,
+    )> {
         if self.aborts.lock().expect("aborts").contains_key(&id) {
             return None;
         }
@@ -1223,7 +1340,7 @@ impl Workspace {
             return None;
         };
         let settings = self.settings();
-        let api_key = self.task_api_key(&task);
+        let api_key = self.task_api_keys(&task);
         Some((task, settings, api_key, flag))
     }
 }

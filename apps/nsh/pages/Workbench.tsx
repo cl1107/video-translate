@@ -241,6 +241,21 @@ async function copyTaskText(text: string) {
   }
 }
 
+function formatTaskLogs(
+  logs: Array<{ level: string; message: string; details?: string | null }>
+) {
+  return logs
+    .slice()
+    .reverse()
+    .slice(0, 40)
+    .map(log =>
+      log.details
+        ? `[${log.level}] ${log.message}\n${log.details}`
+        : `[${log.level}] ${log.message}`
+    )
+    .join('\n')
+}
+
 function SelectedBody() {
   const logs = signal(false)
   const task = () => selectedTask()
@@ -253,6 +268,9 @@ function SelectedBody() {
     const status = task()?.status
     return status === 'failed' || status === 'completed'
   }
+  const burnedVideo = () => task()?.output_artifacts?.burned_video ?? ''
+  const outputDir = () => task()?.output_artifacts?.output_directory ?? ''
+  const logText = () => formatTaskLogs(task()?.logs ?? [])
   return (
     <View class="gap-3">
       <If when={task()?.error_message}>
@@ -338,17 +356,24 @@ function SelectedBody() {
             if (id) pushReview(id)
           }}
         />
+        <If when={burnedVideo()}>
+          <OutlineButton
+            label="打开视频"
+            onPress={() => {
+              const path = burnedVideo()
+              if (path) workspace.openPath(path)
+            }}
+          />
+        </If>
         <If when={canReuseTask(task())}>
-          <View class="flex-row gap-2">
-            <OutlineButton
-              label="复用到字幕"
-              onPress={() => void workspace.reuseSelected('subtitle')}
-            />
-            <OutlineButton
-              label="复用到文稿"
-              onPress={() => void workspace.reuseSelected('document')}
-            />
-          </View>
+          <OutlineButton
+            label={task()?.kind === 'document' ? '复用到字幕' : '复用到文稿'}
+            onPress={() =>
+              void workspace.reuseSelected(
+                task()?.kind === 'document' ? 'subtitle' : 'document'
+              )
+            }
+          />
         </If>
         <OutlineButton
           label={logs() ? '收起日志' : '查看日志'}
@@ -362,37 +387,40 @@ function SelectedBody() {
           }}
         />
       </View>
-      <If when={task()?.output_artifacts}>
-        <Text class="text-xs text-muted-foreground">
-          产物目录 {task()?.output_artifacts?.output_directory ?? ''}
-        </Text>
+      <If when={outputDir()}>
+        <View class="flex-row flex-wrap items-center justify-between gap-2">
+          <Text class="min-w-0 flex-1 text-xs text-muted-foreground">
+            产物目录 {outputDir()}
+          </Text>
+          <OutlineButton
+            label="打开目录"
+            onPress={() => {
+              const dir = outputDir()
+              if (dir) workspace.openPath(dir)
+            }}
+          />
+        </View>
       </If>
       <If when={logs()}>
         <View class="gap-2">
-          <View class="flex-row justify-end">
+          <View class="flex-row items-center justify-between gap-2">
+            <Text class="text-xs font-medium text-muted-foreground">
+              任务日志（最近 {Math.min(task()?.logs.length ?? 0, 40)} 条）
+            </Text>
             <OutlineButton
               label="复制日志"
+              disabled={!logText()}
               onPress={() => {
-                const text = (task()?.logs ?? [])
-                  .slice()
-                  .reverse()
-                  .slice(0, 40)
-                  .map(log => `[${log.level}] ${log.message}`)
-                  .join('\n')
+                const text = logText()
                 if (text) void copyTaskText(text)
               }}
             />
           </View>
-          <Scroll class="h-40">
+          <View class="rounded-md border border-border bg-muted p-3">
             <Text class="text-xs text-muted-foreground">
-              {(task()?.logs ?? [])
-                .slice()
-                .reverse()
-                .slice(0, 40)
-                .map(log => `[${log.level}] ${log.message}`)
-                .join('\n')}
+              {logText() || '暂无日志'}
             </Text>
-          </Scroll>
+          </View>
         </View>
       </If>
     </View>

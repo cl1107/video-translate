@@ -11,13 +11,13 @@ use nsh_app_video_translate::domain::{
     db::Database,
     legacy_import::import_legacy,
     llm,
-    model::{GlossaryEntry, SubtitleBurnMode, SubtitleProcessingMode, TaskKind, TaskStatus},
+    model::{GlossaryEntry, SubtitleBurnMode, SubtitleProcessingMode, TaskKind, TaskRuntimeOptions, TaskStatus},
     paths,
     pipeline::{
         AbortFlag, PipelineHooks, Runtime, create_reused_task, create_task_from_input, run_task,
     },
     review,
-    settings::{AppSettings, parse_settings_json},
+    settings::{AppSettings, LEGACY_LLM_SERVICE_ID, parse_settings_json},
     system_check,
 };
 use serde::{Deserialize, Serialize};
@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 struct SecretsFile {
     #[serde(default)]
     service_keys: BTreeMap<String, String>,
-    #[serde(default)]
+    #[serde(default, alias = "llmApiKey")]
     legacy_key: String,
 }
 
@@ -146,7 +146,7 @@ fn configure_data_dir(opts: &GlobalOpts) {
 fn load_settings() -> AppSettings {
     fs::read_to_string(paths::settings_path())
         .map(|raw| parse_settings_json(&raw))
-        .unwrap_or_default()
+        .unwrap_or_else(|_| AppSettings::default().with_model_routes())
 }
 
 fn save_settings(settings: &AppSettings) -> Result<(), String> {
@@ -180,19 +180,79 @@ fn save_secrets(secrets: &SecretsFile) -> Result<(), String> {
     Ok(())
 }
 
-fn current_api_key(settings: &AppSettings) -> String {
-    if let Ok(env_key) = env::var("VIDEO_TRANSLATE_LLM_API_KEY") {
-        if !env_key.trim().is_empty() {
-            return env_key;
-        }
+impl SecretsFile {
+    fn key_for(&self, service_id: &str) -> String {
+        self.service_keys
+            .get(service_id)
+            .cloned()
+            .or_else(|| (service_id == LEGACY_LLM_SERVICE_ID).then(|| self.legacy_key.clone()))
+            .unwrap_or_default()
     }
+}
+
+fn translate_api_key(secrets: &SecretsFile, service_id: &str) -> String {
+    env::var("VIDEO_TRANSLATE_LLM_API_KEY")
+        .ok()
+        .filter(|key| !key.trim().is_empty())
+        .unwrap_or_else(|| secrets.key_for(service_id))
+}
+
+fn task_api_keys(
+    options: &TaskRuntimeOptions,
+) -> (String, String) {
     let secrets = load_secrets();
-    secrets
-        .service_keys
-        .get(&settings.selected_llm_service_id)
-        .cloned()
-        .filter(|v| !v.is_empty())
-        .unwrap_or(secrets.legacy_key)
+    let translate = translate_api_key(
+        &secrets,
+        options
+            .llm_service_id
+            .as_deref()
+            .unwrap_or(LEGACY_LLM_SERVICE_ID),
+    );
+    let polish = options
+        .polish_service_id
+        .as_deref()
+        .map(|id| secrets.key_for(id))
+        .unwrap_or_else(|| translate.clone());
+    (translate, polish)
+}
+
+fn translate_service_id(settings: &AppSettings) -> &str {
+    settings
+        .translate_route
+        .as_ref()
+        .map(|route| route.service_id.as_str())
+        .unwrap_or(&settings.selected_llm_service_id)
+}
+
+fn set_translate_endpoint(settings: &mut AppSettings, endpoint: String) {
+    let id = translate_service_id(settings).to_owned();
+    if let Some(service) = settings
+        .llm_services
+        .iter_mut()
+        .find(|service| service.id == id)
+    {
+        service.llm_base_url = endpoint.clone();
+    }
+    if id == settings.selected_llm_service_id {
+        settings.llm_base_url = endpoint;
+    }
+}
+
+fn set_translate_model(settings: &mut AppSettings, model: String) {
+    let fallback = settings.legacy_translate_route();
+    settings.translate_route.get_or_insert(fallback).model = model;
+}
+
+fn set_polish_model(settings: &mut AppSettings, model: String) {
+    if model.trim().is_empty() {
+        settings.polish_route = None;
+    } else {
+        let fallback = settings
+            .translate_route
+            .clone()
+            .unwrap_or_else(|| settings.legacy_translate_route());
+        settings.polish_route.get_or_insert(fallback).model = model;
+    }
 }
 
 fn parse_task_args(args: &[String]) -> Result<(String, TaskOverrides), String> {
@@ -259,13 +319,13 @@ fn apply_overrides(settings: &mut AppSettings, ov: &TaskOverrides) -> Result<(),
         settings.asr_engine = v.clone();
     }
     if let Some(v) = &ov.llm_base_url {
-        settings.llm_base_url = v.clone();
+        set_translate_endpoint(settings, v.clone());
     }
     if let Some(v) = &ov.translate_model {
-        settings.translate_model = v.clone();
+        set_translate_model(settings, v.clone());
     }
     if let Some(v) = &ov.polish_model {
-        settings.polish_model = v.clone();
+        set_polish_model(settings, v.clone());
     }
     if ov.no_polish {
         settings.polish_transcript = false;
@@ -330,11 +390,8 @@ fn run_pipeline_task(
     };
     let _ = db.upsert_task(&task);
 
-    let api_key = current_api_key(&settings);
-    let runtime = match Runtime::for_task(&settings, &task, &api_key) {
-        Ok(rt) => rt,
-        Err(err) => return emit_err(opts, &err),
-    };
+    let (translate_key, polish_key) = task_api_keys(&task.options);
+    let runtime = Runtime::for_task(&settings, &task, &translate_key, &polish_key);
 
     let abort = AbortFlag::new();
     let json_mode = opts.json;
@@ -391,7 +448,14 @@ fn run_pipeline_task(
 fn handle_doctor(opts: &GlobalOpts) -> ExitCode {
     let checks = system_check::run_checks();
     let settings = load_settings();
-    let has_key = !current_api_key(&settings).trim().is_empty();
+    let runtime = settings.to_runtime(
+        SubtitleProcessingMode::Translate,
+        false,
+        SubtitleBurnMode::Original,
+    );
+    let has_key = !translate_api_key(&load_secrets(), translate_service_id(&settings))
+        .trim()
+        .is_empty();
     let human = checks
         .iter()
         .map(|item| {
@@ -411,9 +475,10 @@ fn handle_doctor(opts: &GlobalOpts) -> ExitCode {
             "dataDir": paths::data_dir(),
             "settings": {
                 "asrEngine": settings.asr_engine,
-                "llmBaseUrl": settings.llm_base_url,
-                "translateModel": settings.translate_model,
-                "polishModel": settings.polish_model,
+                "llmBaseUrl": runtime.llm_base_url,
+                "translateModel": runtime.translate_model,
+                "polishModel": runtime.polish_model,
+                "polishBaseUrl": runtime.polish_base_url,
                 "hasApiKey": has_key,
             }
         }),
@@ -437,9 +502,9 @@ fn handle_config(opts: &GlobalOpts, args: &[String]) -> ExitCode {
             let val = args[2].clone();
             let mut settings = load_settings();
             match key {
-                "llmBaseUrl" | "llm_base_url" => settings.llm_base_url = val,
-                "translateModel" | "translate_model" => settings.translate_model = val,
-                "polishModel" | "polish_model" => settings.polish_model = val,
+                "llmBaseUrl" | "llm_base_url" => set_translate_endpoint(&mut settings, val),
+                "translateModel" | "translate_model" => set_translate_model(&mut settings, val),
+                "polishModel" | "polish_model" => set_polish_model(&mut settings, val),
                 "sourceLanguage" | "source_language" => settings.source_language = val,
                 "targetLanguage" | "target_language" => settings.target_language = val,
                 "asrEngine" | "asr_engine" => settings.asr_engine = val,
@@ -470,8 +535,13 @@ fn handle_llm(opts: &GlobalOpts, args: &[String]) -> ExitCode {
     match sub {
         "models" => {
             let settings = load_settings();
-            let key = current_api_key(&settings);
-            match llm::list_models(&settings.llm_base_url, &key) {
+            let key = translate_api_key(&load_secrets(), translate_service_id(&settings));
+            let runtime = settings.to_runtime(
+                SubtitleProcessingMode::Translate,
+                false,
+                SubtitleBurnMode::Original,
+            );
+            match llm::list_models(&runtime.llm_base_url, &key) {
                 Ok(models) => emit_ok(opts, json!({ "models": models }), &models.join("\n")),
                 Err(err) => emit_err(opts, &err),
             }
@@ -496,7 +566,7 @@ fn handle_llm(opts: &GlobalOpts, args: &[String]) -> ExitCode {
             let mut secrets = load_secrets();
             secrets
                 .service_keys
-                .insert(settings.selected_llm_service_id, val);
+                .insert(translate_service_id(&settings).to_owned(), val);
             if let Err(err) = save_secrets(&secrets) {
                 return emit_err(opts, &err);
             }
@@ -638,11 +708,8 @@ fn handle_task(opts: &GlobalOpts, args: &[String]) -> ExitCode {
                 Err(err) => return emit_err(opts, &err),
             };
             let _ = db.upsert_task(&task);
-            let api_key = current_api_key(&settings);
-            let runtime = match Runtime::for_task(&settings, &task, &api_key) {
-                Ok(rt) => rt,
-                Err(err) => return emit_err(opts, &err),
-            };
+            let (translate_key, polish_key) = task_api_keys(&task.options);
+            let runtime = Runtime::for_task(&settings, &task, &translate_key, &polish_key);
             let abort = AbortFlag::new();
             let mut hooks = PipelineHooks {
                 on_event: Box::new(|_| {}),

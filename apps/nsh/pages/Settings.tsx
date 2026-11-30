@@ -2,9 +2,9 @@ import { Scroll, Text, View, signal } from 'nsh'
 import { AlertDialog } from 'nsh/base'
 import { setColorScheme } from 'nsh'
 import {
+  AutocompleteField,
   Field,
   GhostButton,
-  Icon,
   LabeledField,
   LabeledSwitch,
   NavButton,
@@ -12,10 +12,37 @@ import {
   OutlineButton,
   PrimaryButton,
   SectionCard,
-  StyledSelect,
   ThemeButton,
 } from '../components/ui'
 import { patchSettings, selectedService, state, workspace } from '../store'
+
+import type {
+  ModelRoute,
+  ModelThinking,
+  ThinkingLevel,
+  ThinkingProtocol,
+} from '../types'
+
+const defaultThinking: ModelThinking = { level: 'default', protocol: 'auto' }
+const thinkingLevels: { value: ThinkingLevel; title: string }[] = [
+  { value: 'default', title: '服务默认' },
+  { value: 'off', title: '关闭' },
+  { value: 'on', title: '开启' },
+  { value: 'low', title: '低' },
+  { value: 'medium', title: '中' },
+  { value: 'high', title: '高' },
+]
+const thinkingProtocols: { value: ThinkingProtocol; title: string }[] = [
+  { value: 'auto', title: '自动识别官方端点' },
+  { value: 'open_ai', title: 'OpenAI' },
+  { value: 'reasoning_effort', title: '通用 reasoning_effort' },
+  { value: 'gemini', title: 'Gemini' },
+  { value: 'ollama', title: 'Ollama' },
+  { value: 'deep_seek', title: 'DeepSeek' },
+  { value: 'dash_scope', title: '阿里云百炼 / enable_thinking' },
+  { value: 'open_router', title: 'OpenRouter' },
+  { value: 'vllm_template', title: 'vLLM / 聊天模板（仅开关）' },
+]
 
 type ModelRequest<T> =
   | { scope: string; kind: 'pending' }
@@ -49,17 +76,23 @@ function modelRequest<T>(scope: () => string) {
   }
 }
 
-function ModelField(props: {
+function ModelFields(props: {
   label: string
-  placeholder?: string
-  value: string
-  fallback?: string
-  scope: string
-  items: { value: string; title: string }[]
-  onChange: (value: string) => void
+  route: ModelRoute
+  endpoint: string
+  credentialsVersion: number
+  polish?: boolean
+  fallbackModel?: string
+  onChange: (route: ModelRoute) => void
 }) {
-  const model = () => props.value.trim() || props.fallback?.trim() || ''
-  const test = modelRequest<void>(() => JSON.stringify([props.scope, model()]))
+  const scope = () =>
+    JSON.stringify([
+      props.route.service_id,
+      props.endpoint,
+      props.credentialsVersion,
+    ])
+  const models = modelRequest<string[]>(scope)
+  const test = modelRequest<void>(() => JSON.stringify([scope(), props.route]))
   const pending = () => test.current()?.kind === 'pending'
   const message = () => {
     const result = test.current()
@@ -67,49 +100,117 @@ function ModelField(props: {
     if (result?.kind === 'error') return result.message
     return ''
   }
+  const modelItems = () => {
+    const result = models.current()
+    return result?.kind === 'success'
+      ? result.value.map(value => ({ value, title: value }))
+      : []
+  }
+  const listMessage = () => {
+    if (!props.endpoint.trim()) return '请先填写所选服务商的 Endpoint'
+    const result = models.current()
+    if (!result || result.kind === 'pending') return '正在获取模型列表…'
+    if (result.kind === 'error')
+      return `获取列表失败，可直接输入模型 ID。
+${result.message}`
+    if (!result.value.length) return '服务商未返回候选，可直接输入模型 ID'
+    return '无匹配候选，可直接使用输入的模型 ID'
+  }
 
   return (
-    <View class="gap-2">
-      <LabeledField
+    <View class="gap-3">
+      <AutocompleteField
         label={props.label}
-        placeholder={props.placeholder}
-        value={props.value}
-        onChange={props.onChange}
+        placeholder={
+          props.fallbackModel
+            ? `留空时沿用 ${props.fallbackModel}`
+            : '输入模型 ID 或从候选中选择'
+        }
+        value={props.route.model}
+        items={modelItems()}
+        emptyMessage={listMessage()}
+        onOpen={() => {
+          const status = models.current()?.kind
+          if (
+            props.endpoint.trim() &&
+            status !== 'pending' &&
+            status !== 'success'
+          ) {
+            const serviceId = props.route.service_id
+            void models.run(() => workspace.listModels(serviceId))
+          }
+        }}
+        onChange={model => props.onChange({ ...props.route, model })}
       />
+      <OptionField
+        label={`${props.label}思考模式`}
+        value={props.route.thinking.level}
+        items={
+          props.route.thinking.protocol === 'vllm_template'
+            ? thinkingLevels.filter(
+                item =>
+                  item.value === 'default' ||
+                  item.value === 'off' ||
+                  item.value === 'on'
+              )
+            : thinkingLevels
+        }
+        onChange={value => {
+          const option = thinkingLevels.find(item => item.value === value)
+          if (option)
+            props.onChange({
+              ...props.route,
+              thinking: { ...props.route.thinking, level: option.value },
+            })
+        }}
+      />
+      <If when={props.route.thinking.level !== 'default'}>
+        <OptionField
+          label={`${props.label}思考协议`}
+          value={props.route.thinking.protocol}
+          items={thinkingProtocols}
+          onChange={value => {
+            const option = thinkingProtocols.find(item => item.value === value)
+            if (!option) return
+            const level = props.route.thinking.level
+            props.onChange({
+              ...props.route,
+              thinking: {
+                protocol: option.value,
+                level:
+                  option.value === 'vllm_template' &&
+                  (level === 'low' || level === 'medium' || level === 'high')
+                    ? 'on'
+                    : level,
+              },
+            })
+          }}
+        />
+      </If>
       <View class="flex-row flex-wrap items-center gap-2">
-        <If when={props.items.length > 0}>
-          <StyledSelect
-            items={props.items}
-            value={props.value}
-            accessibilityLabel={`选择${props.label}`}
-            onChange={({ value }) => {
-              if (value) props.onChange(value)
-            }}
-            trigger={
-              <View class="h-9 flex-row items-center gap-2 rounded-md border border-border bg-background px-4 hover:bg-muted">
-                <Text class="text-sm text-foreground">从列表选择</Text>
-                <Icon name="chevron" size={14} />
-              </View>
-            }
-          />
-        </If>
         <OutlineButton
           label={pending() ? '测试中…' : `测试${props.label}`}
-          disabled={!model() || pending()}
-          onPress={() => void test.run(() => workspace.testModel(model()))}
-        />
-      </View>
-      <If when={message()}>
-        <Text
-          class={
-            test.current()?.kind === 'error'
-              ? 'text-sm text-destructive'
-              : 'text-sm text-muted-foreground'
+          disabled={
+            !(props.route.model.trim() || props.fallbackModel?.trim()) ||
+            !props.endpoint.trim() ||
+            pending()
           }
-        >
-          {message()}
-        </Text>
-      </If>
+          onPress={() =>
+            void test.run(() => workspace.testModel(props.polish ?? false))
+          }
+        />
+        <If when={message()}>
+          <Text
+            class={
+              test.current()?.kind === 'error'
+                ? 'text-sm text-destructive'
+                : 'text-sm text-muted-foreground'
+            }
+          >
+            {message()}
+          </Text>
+        </If>
+      </View>
     </View>
   )
 }
@@ -120,28 +221,37 @@ export function SettingsPage() {
   const glossaryTarget = signal('')
   const settings = () => state().settings
   const service = () => selectedService()
-  const canDelete = () => settings().llm_services.length > 1
-
-  const modelScope = () =>
-    JSON.stringify([
-      settings().selected_llm_service_id,
-      settings().llm_base_url,
-      state().api_key,
-    ])
-  const models = modelRequest<string[]>(modelScope)
-  const modelItems = () => {
-    const result = models.current()
-    return result?.kind === 'success'
-      ? result.value.map(value => ({ value, title: value }))
-      : []
+  const credentialsVersion = signal<Record<string, number>>({})
+  const selectedServiceInUse = () => {
+    const current = settings()
+    return [current.translate_route, current.polish_route].some(
+      route => route?.service_id === current.selected_llm_service_id
+    )
   }
-  const listMessage = () => {
-    const result = models.current()
-    if (result?.kind === 'error') return result.message
-    if (result?.kind !== 'success') return ''
-    return result.value.length
-      ? `已获取 ${result.value.length} 个模型`
-      : '服务未返回模型'
+  const canDelete = () =>
+    settings().llm_services.length > 1 && !selectedServiceInUse()
+  const services = () =>
+    settings().llm_services.map(item => ({ value: item.id, title: item.name }))
+  const serviceFor = (serviceId: string) =>
+    settings().llm_services.find(item => item.id === serviceId)
+  const newRoute = (serviceId: string): ModelRoute => ({
+    service_id: serviceId,
+    model: '',
+    thinking: defaultThinking,
+  })
+  const translateRoute = () =>
+    settings().translate_route ?? newRoute(settings().selected_llm_service_id)
+  const polishRoute = () => settings().polish_route
+  const polishFallback = (route: ModelRoute) => {
+    const translation = translateRoute()
+    return route.service_id === translation.service_id
+      ? translation.model
+      : undefined
+  }
+  const inheritedPolishLabel = () => {
+    const route = translateRoute()
+    const provider = serviceFor(route.service_id)?.name
+    return [provider, route.model].filter(Boolean).join(' · ')
   }
 
   const removeService = async () => {
@@ -375,6 +485,7 @@ export function SettingsPage() {
                     <Each of={settings().llm_services} key={item => item.id}>
                       {item => (
                         <GhostButton
+                          testID={`manage-service-${item().id}`}
                           label={item().name}
                           selected={
                             settings().selected_llm_service_id === item().id
@@ -393,6 +504,16 @@ export function SettingsPage() {
                       onPress={() => void removeService()}
                     />
                   </View>
+                  <If
+                    when={
+                      settings().llm_services.length > 1 &&
+                      selectedServiceInUse()
+                    }
+                  >
+                    <Text class="text-sm text-muted-foreground">
+                      此服务商正在用于翻译或润色，切换后即可删除。
+                    </Text>
+                  </If>
                   <LabeledField
                     label="服务名称"
                     placeholder="服务名称"
@@ -417,54 +538,90 @@ export function SettingsPage() {
                     placeholder="可选；本地推理可留空"
                     value={state().api_key}
                     masked
-                    onChange={value => workspace.setApiKey(value)}
+                    onChange={value => {
+                      if (value === state().api_key) return
+                      const id = settings().selected_llm_service_id
+                      workspace.setApiKey(value)
+                      const versions = credentialsVersion()
+                      credentialsVersion.set({
+                        ...versions,
+                        [id]: (versions[id] ?? 0) + 1,
+                      })
+                    }}
                   />
-                  <View class="flex-row flex-wrap items-center gap-2">
-                    <OutlineButton
-                      label={
-                        models.current()?.kind === 'pending'
-                          ? '获取中…'
-                          : '获取模型列表'
+                </SectionCard>
+                <SectionCard>
+                  <Text class="text-sm font-semibold text-foreground">
+                    翻译
+                  </Text>
+                  <OptionField
+                    label="翻译服务商"
+                    value={translateRoute().service_id}
+                    items={services()}
+                    onChange={serviceId => {
+                      if (serviceId !== translateRoute().service_id) {
+                        patchSettings({ translate_route: newRoute(serviceId) })
                       }
-                      disabled={
-                        !settings().llm_base_url.trim() ||
-                        models.current()?.kind === 'pending'
-                      }
-                      onPress={() =>
-                        void models.run(() => workspace.listModels())
-                      }
-                    />
-                    <If when={listMessage()}>
-                      <Text
-                        class={
-                          models.current()?.kind === 'error'
-                            ? 'text-sm text-destructive'
-                            : 'text-sm text-muted-foreground'
-                        }
-                      >
-                        {listMessage()}
-                      </Text>
-                    </If>
-                  </View>
-                  <ModelField
+                    }}
+                  />
+                  <ModelFields
                     label="翻译模型"
-                    placeholder="qwen2.5:7b"
-                    value={settings().translate_model}
-                    scope={modelScope()}
-                    items={modelItems()}
-                    onChange={value =>
-                      patchSettings({ translate_model: value })
+                    route={translateRoute()}
+                    endpoint={
+                      serviceFor(translateRoute().service_id)?.llm_base_url ??
+                      ''
+                    }
+                    credentialsVersion={
+                      credentialsVersion()[translateRoute().service_id] ?? 0
+                    }
+                    onChange={route =>
+                      patchSettings({ translate_route: route })
                     }
                   />
-                  <ModelField
-                    label="润色模型"
-                    placeholder="留空时使用翻译模型"
-                    value={settings().polish_model}
-                    fallback={settings().translate_model}
-                    scope={modelScope()}
-                    items={modelItems()}
-                    onChange={value => patchSettings({ polish_model: value })}
+                </SectionCard>
+                <SectionCard>
+                  <Text class="text-sm font-semibold text-foreground">
+                    润色
+                  </Text>
+                  <OptionField
+                    label="润色服务商"
+                    value={polishRoute()?.service_id ?? '__inherit__'}
+                    items={[
+                      { value: '__inherit__', title: '沿用翻译配置' },
+                      ...services(),
+                    ]}
+                    onChange={serviceId => {
+                      if (serviceId === '__inherit__') {
+                        patchSettings({ polish_route: null })
+                      } else if (serviceId !== polishRoute()?.service_id) {
+                        patchSettings({ polish_route: newRoute(serviceId) })
+                      }
+                    }}
                   />
+                  <If when={!polishRoute() && inheritedPolishLabel()}>
+                    <Text class="text-sm text-muted-foreground">
+                      {inheritedPolishLabel()}
+                    </Text>
+                  </If>
+                  <If when={polishRoute()}>
+                    {route => (
+                      <ModelFields
+                        label="润色模型"
+                        route={route()}
+                        endpoint={
+                          serviceFor(route().service_id)?.llm_base_url ?? ''
+                        }
+                        credentialsVersion={
+                          credentialsVersion()[route().service_id] ?? 0
+                        }
+                        polish
+                        fallbackModel={polishFallback(route())}
+                        onChange={value =>
+                          patchSettings({ polish_route: value })
+                        }
+                      />
+                    )}
+                  </If>
                 </SectionCard>
                 <SectionCard>
                   <Text class="text-sm font-semibold text-foreground">

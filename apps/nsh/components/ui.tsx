@@ -1,9 +1,10 @@
-import type { SelectProps } from 'nsh/base'
+import type { ComboboxProps, SelectProps } from 'nsh/base'
 import type { JSX } from 'nsh'
-import { Image, Text, View } from 'nsh'
+import { Image, Text, View, signal } from 'nsh'
 import {
   Button,
   Checkbox,
+  Combobox,
   Input,
   Progress,
   Select,
@@ -12,7 +13,7 @@ import {
 } from 'nsh/base'
 import { setColorScheme } from 'nsh'
 import logo from '../assets/logo.png'
-import { selectedService, state, workspace } from '../store'
+import { state, workspace } from '../store'
 
 const iconPaths: Record<string, string> = {
   check: 'M5 12l4 4L19 6',
@@ -81,12 +82,14 @@ export function OutlineButton(props: {
 
 export function GhostButton(props: {
   label: string
+  testID?: string
   selected?: boolean
   onPress: () => void
 }) {
   return (
     <Button
       onPress={props.onPress}
+      testID={props.testID}
       selected={props.selected}
       class={`h-8 items-center justify-center rounded-md px-3 focus-visible:outline-2 focus-visible:outline-ring ${props.selected ? 'bg-primary' : 'hover:bg-muted active:bg-accent'}`}
     >
@@ -302,32 +305,103 @@ export function StyledSelect(
   )
 }
 
-export function ServiceSelect() {
-  const settings = () => state().settings
-  const current = () => selectedService()?.name ?? ''
+export function AutocompleteField(props: {
+  label: string
+  placeholder: string
+  value: string
+  items: ComboboxProps['items']
+  emptyMessage: string
+  onOpen: () => void
+  onChange: (value: string) => void
+}) {
+  const open = signal(false)
+  const browsing = signal(false)
+
   return (
-    <StyledSelect
-      items={settings().llm_services.map(service => ({
-        value: service.id,
-        title: service.name,
-      }))}
-      value={settings().selected_llm_service_id}
-      onChange={({ value }) => {
-        if (value) workspace.selectService(value)
-      }}
-      accessibilityLabel="模型服务"
-      trigger={
-        <View class="h-9 flex-row items-center justify-between gap-2 rounded-md border border-input bg-background px-3 hover:bg-muted">
-          <Text
-            class="min-w-0 flex-1 text-sm text-foreground"
-            style={{ numberOfLines: 1 }}
-          >
-            {current() || '未配置模型服务'}
+    <View class="gap-2">
+      <Text class="text-sm font-medium text-foreground">{props.label}</Text>
+      <Combobox
+        class="h-9 min-w-0 items-stretch rounded-md border border-input bg-background focus-within:border-ring"
+        inputClass="min-w-0 flex-1 px-3 text-sm text-foreground placeholder:text-muted-foreground"
+        accessibilityLabel={props.label}
+        inputTestID={props.label}
+        placeholder={
+          browsing() && props.value ? props.value : props.placeholder
+        }
+        // Keep the editable query as the field value, including custom IDs and
+        // edits within an existing ID. Close after a single list choice.
+        multiple
+        open={open()}
+        query={browsing() ? '' : props.value}
+        value={props.value ? [props.value] : []}
+        items={props.items}
+        onOpenChange={event => {
+          open.set(event.open)
+          if (event.open) {
+            browsing.set(event.reason === 'triggerPress')
+            props.onOpen()
+          } else {
+            browsing.set(false)
+          }
+        }}
+        onQueryChange={({ query }) => {
+          browsing.set(false)
+          if (query !== props.value) props.onChange(query)
+        }}
+        onChange={({ value }) => {
+          const chosen = value.find(item => item !== props.value)
+          if (chosen !== undefined) props.onChange(chosen)
+          browsing.set(false)
+          open.set(false)
+        }}
+        triggerButton={
+          <View class="w-9 items-center justify-center rounded-r-md hover:bg-muted">
+            <Icon name="chevron" size={14} />
+          </View>
+        }
+        popupClass="rounded-md border border-border bg-popover p-1 shadow-md"
+        listClass="max-h-56"
+        itemClass="group rounded-md px-3 py-2 focus:bg-accent"
+        renderItem={item => (
+          <Text class="text-sm text-popover-foreground group-selected:font-medium">
+            {item.title}
           </Text>
-          <Icon name="chevron" size={14} />
-        </View>
-      }
-    />
+        )}
+        empty={
+          <Text class="px-3 py-2 text-sm text-muted-foreground">
+            {props.emptyMessage}
+          </Text>
+        }
+      />
+    </View>
+  )
+}
+
+export function ServiceSelect() {
+  const summary = () => {
+    const current = state()
+    const settings = current.settings
+    const route =
+      current.kind === 'document'
+        ? (settings.polish_route ?? settings.translate_route)
+        : settings.translate_route
+    const service = settings.llm_services.find(
+      item =>
+        item.id === (route?.service_id ?? settings.selected_llm_service_id)
+    )
+    const model =
+      route?.model ||
+      (route?.service_id === settings.translate_route?.service_id
+        ? settings.translate_route?.model
+        : undefined)
+    return (
+      [service?.name, model].filter(Boolean).join(' · ') || '未配置模型服务'
+    )
+  }
+  return (
+    <Text class="text-sm text-muted-foreground" style={{ numberOfLines: 1 }}>
+      {summary()}
+    </Text>
   )
 }
 

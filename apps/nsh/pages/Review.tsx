@@ -348,12 +348,12 @@ function Editor(props: {
       <If when={canReuseTask(task())}>
         <View class="flex-row gap-2">
           <OutlineButton
-            label="复用到字幕"
-            onPress={() => void workspace.reuseSelected('subtitle')}
-          />
-          <OutlineButton
-            label="复用到文稿"
-            onPress={() => void workspace.reuseSelected('document')}
+            label={task()?.kind === 'document' ? '复用到字幕' : '复用到文稿'}
+            onPress={() =>
+              void workspace.reuseSelected(
+                task()?.kind === 'document' ? 'subtitle' : 'document'
+              )
+            }
           />
         </View>
       </If>

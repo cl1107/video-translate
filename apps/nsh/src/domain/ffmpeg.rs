@@ -5,7 +5,7 @@ use std::{
 
 use serde_json::Value;
 
-use super::command::{resolve_command, run_capture_cancellable};
+use super::command::{resolve_command, resolve_command_all, run_capture, run_capture_cancellable};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct MediaInfo {
@@ -24,8 +24,16 @@ pub struct Ffmpeg {
 
 impl Ffmpeg {
     pub fn discover() -> Result<Self, String> {
-        let ffmpeg = resolve_command("ffmpeg").ok_or_else(|| "未找到 ffmpeg".to_string())?;
-        let ffprobe = resolve_command("ffprobe").ok_or_else(|| "未找到 ffprobe".to_string())?;
+        let candidates = resolve_command_all("ffmpeg");
+        let ffmpeg = select_ffmpeg(&candidates, supports_subtitles_filter)
+            .ok_or_else(|| "未找到 ffmpeg".to_string())?;
+        let sibling_probe = ffmpeg
+            .parent()
+            .map(|dir| dir.join(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" }))
+            .filter(|path| path.is_file());
+        let ffprobe = sibling_probe
+            .or_else(|| resolve_command("ffprobe"))
+            .ok_or_else(|| "未找到 ffprobe".to_string())?;
         Ok(Self { ffmpeg, ffprobe })
     }
 
@@ -212,11 +220,8 @@ impl Ffmpeg {
         }
         let video_s = video.to_string_lossy();
         let output_s = output.to_string_lossy();
-        let sub = subtitle
-            .to_string_lossy()
-            .replace('\\', "\\\\")
-            .replace(':', "\\:");
-        let filter = format!("subtitles='{sub}'");
+        let sub = escape_filter_path(subtitle);
+        let filter = format!("subtitles=filename='{sub}'");
         let (code, _, stderr) = run_capture_cancellable(
             &self.ffmpeg,
             &[
@@ -233,8 +238,76 @@ impl Ffmpeg {
             cancelled,
         )?;
         if code != 0 {
+            if stderr.contains("No such filter: 'subtitles'") {
+                return Err(format!(
+                    "当前 FFmpeg（{}）未包含 subtitles/libass 滤镜，无法烧录硬字幕。macOS 请安装 ffmpeg-full（brew install ffmpeg-full）后重试。\n{stderr}",
+                    self.ffmpeg.display()
+                ));
+            }
             return Err(format!("烧录字幕失败: {stderr}"));
         }
         Ok(output.to_path_buf())
+    }
+}
+
+fn select_ffmpeg(candidates: &[PathBuf], has_subtitles: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    candidates
+        .iter()
+        .find(|path| has_subtitles(path))
+        .or_else(|| candidates.first())
+        .cloned()
+}
+
+fn supports_subtitles_filter(ffmpeg: &Path) -> bool {
+    run_capture(ffmpeg, &["-hide_banner", "-filters"])
+        .map(|(code, stdout, stderr)| {
+            code == 0
+                && (stdout.lines().any(line_has_subtitles_filter)
+                    || stderr.lines().any(line_has_subtitles_filter))
+        })
+        .unwrap_or(false)
+}
+
+fn line_has_subtitles_filter(line: &str) -> bool {
+    line.split_whitespace().nth(1) == Some("subtitles")
+}
+
+fn escape_filter_path(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace(':', "\\:")
+        .replace('\'', "'\\\\\\''")
+        .replace('[', "\\[")
+        .replace(']', "\\]")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escape_filter_path_handles_spaces_colons_quotes_and_brackets() {
+        let escaped = escape_filter_path(Path::new("/Users/cl/Movies/AI 视频/a:b'c[1].srt"));
+        assert_eq!(escaped, "/Users/cl/Movies/AI 视频/a\\:b'\\\\\\''c\\[1\\].srt");
+    }
+
+    #[test]
+    fn select_ffmpeg_prefers_binary_with_subtitles_filter() {
+        let basic = PathBuf::from("/opt/homebrew/bin/ffmpeg");
+        let full = PathBuf::from("/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg");
+        let picked = select_ffmpeg(&[basic.clone(), full.clone()], |path| path == full);
+        assert_eq!(picked, Some(full));
+        let fallback = select_ffmpeg(&[basic.clone()], |_| false);
+        assert_eq!(fallback, Some(basic));
+    }
+
+    #[test]
+    fn line_has_subtitles_filter_matches_ffmpeg_filter_output() {
+        assert!(line_has_subtitles_filter(
+            " .. subtitles         V->V       Render text subtitles onto input video using the libass library."
+        ));
+        assert!(!line_has_subtitles_filter(
+            " .. drawtext          V->V       Draw text on top of video frames."
+        ));
     }
 }

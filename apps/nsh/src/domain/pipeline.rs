@@ -13,8 +13,9 @@ use super::{
         Completer, MockCompleter, OpenAiCompleter, document_system, polish_system, translate_system,
     },
     model::{
-        Segment, SubtitleBurnMode, SubtitleProcessingMode, TaskKind, TaskLog, TaskOutputArtifacts,
-        TaskStatus, TranslationStatus, TranslationTask, VideoFile, new_id, now,
+        ModelThinking, Segment, SubtitleBurnMode, SubtitleProcessingMode, TaskKind, TaskLog,
+        TaskOutputArtifacts, TaskStatus, TranslationStatus, TranslationTask, VideoFile, new_id,
+        now,
     },
     paths::{resolve_output_dir, unique_path, work_dir},
     settings::AppSettings,
@@ -255,58 +256,113 @@ impl Transcriber for LazyTranscriber {
     }
 }
 
+struct RoutedCompleter {
+    translate: Result<OpenAiCompleter, String>,
+    polish: Result<OpenAiCompleter, String>,
+}
+
+impl Completer for RoutedCompleter {
+    fn complete(&self, system: &str, user: &str) -> Result<String, String> {
+        self.translate
+            .as_ref()
+            .map_err(String::clone)?
+            .complete(system, user)
+    }
+
+    fn complete_with_model(&self, model: &str, system: &str, user: &str) -> Result<String, String> {
+        self.polish
+            .as_ref()
+            .map_err(String::clone)?
+            .complete_with_model(model, system, user)
+    }
+}
+
 impl Runtime {
     pub fn for_task(
         settings: &AppSettings,
         task: &TranslationTask,
-        api_key: &str,
-    ) -> Result<Self, String> {
-        let mut settings = settings.clone();
-        settings.asr_engine = task.options.asr_engine.clone();
-        settings.llm_base_url = task.options.llm_base_url.clone();
-        settings.translate_model = task.options.translate_model.clone();
-        settings.polish_model = task.options.polish_model.clone();
-        if task.kind == TaskKind::Document && !settings.polish_model.trim().is_empty() {
-            settings.translate_model = settings.polish_model.clone();
-        }
-        if task.kind == TaskKind::Subtitle
-            && task.options.subtitle_processing_mode == SubtitleProcessingMode::Extract
-        {
-            settings.llm_base_url.clear();
-        }
-        Self::from_settings_with_key(&settings, api_key)
+        translate_key: &str,
+        polish_key: &str,
+    ) -> Self {
+        Self::build(
+            settings,
+            &task.options,
+            translate_key,
+            polish_key,
+            task.kind == TaskKind::Subtitle
+                && task.options.subtitle_processing_mode == SubtitleProcessingMode::Extract,
+        )
     }
 
     pub fn from_settings(settings: &AppSettings) -> Result<Self, String> {
         let key = std::env::var("VIDEO_TRANSLATE_LLM_API_KEY").unwrap_or_default();
-        Self::from_settings_with_key(settings, &key)
+        let options = settings.to_runtime(
+            SubtitleProcessingMode::Translate,
+            false,
+            SubtitleBurnMode::Original,
+        );
+        let polish_key = if options.polish_service_id.is_some() {
+            ""
+        } else {
+            &key
+        };
+        Ok(Self::build(settings, &options, &key, polish_key, false))
     }
 
-    pub fn from_settings_with_key(settings: &AppSettings, api_key: &str) -> Result<Self, String> {
+    fn build(
+        settings: &AppSettings,
+        options: &super::model::TaskRuntimeOptions,
+        translate_key: &str,
+        polish_key: &str,
+        extract_only: bool,
+    ) -> Self {
         let mock_asr = settings.mock_asr
             || std::env::var("VIDEO_TRANSLATE_MOCK_ASR").ok().as_deref() == Some("1");
         let mock_llm = settings.mock_llm
             || std::env::var("VIDEO_TRANSLATE_MOCK_LLM").ok().as_deref() == Some("1");
         let transcriber = Box::new(LazyTranscriber {
-            engine: settings.asr_engine.clone(),
+            engine: options.asr_engine.clone(),
             mock: mock_asr,
         });
+        let polish_endpoint = options
+            .polish_base_url
+            .as_deref()
+            .unwrap_or(&options.llm_base_url);
+        let polish_model =
+            if options.polish_service_id.is_none() && options.polish_model.trim().is_empty() {
+                &options.translate_model
+            } else {
+                &options.polish_model
+            };
         let completer: Option<Box<dyn Completer>> = if mock_llm {
             Some(Box::new(MockCompleter))
-        } else if settings.llm_base_url.trim().is_empty() {
+        } else if extract_only
+            || (options.llm_base_url.trim().is_empty() && polish_endpoint.trim().is_empty())
+        {
             None
         } else {
-            Some(Box::new(OpenAiCompleter::new(
-                &settings.llm_base_url,
-                api_key,
-                &settings.translate_model,
-            )?))
+            Some(Box::new(RoutedCompleter {
+                translate: OpenAiCompleter::new(
+                    &options.llm_base_url,
+                    translate_key,
+                    &options.translate_model,
+                )
+                .map(|client| {
+                    client.with_thinking(options.translate_thinking, options.translate_thinking)
+                })
+                .map_err(|err| format!("翻译模型配置错误：{err}")),
+                polish: OpenAiCompleter::new(polish_endpoint, polish_key, polish_model)
+                    .map(|client| {
+                        client.with_thinking(options.polish_thinking, options.polish_thinking)
+                    })
+                    .map_err(|err| format!("润色模型配置错误：{err}")),
+            }))
         };
-        Ok(Self {
+        Self {
             transcriber,
             completer,
             ffmpeg: Ffmpeg::discover().ok(),
-        })
+        }
     }
 }
 
@@ -468,18 +524,28 @@ fn run_inner(
     let extract_only = task.kind == TaskKind::Subtitle
         && task.options.subtitle_processing_mode == SubtitleProcessingMode::Extract;
     let source_content_fp = segment_content_fingerprint(task, false)?;
-    let polish_fp = checkpoint::fingerprint(&[
-        &source_content_fp,
-        &asr_fp,
-        &task.options.llm_base_url,
-        &task.options.polish_model,
-        &task.options.translate_model,
-        if task.options.polish_transcript {
-            "polish"
-        } else {
-            "raw"
-        },
-    ]);
+    let polish_fp = model_fingerprint(
+        task.options.polish_thinking,
+        &[
+            &source_content_fp,
+            &asr_fp,
+            &task.options.llm_base_url,
+            &task.options.polish_model,
+            &task.options.translate_model,
+            if task.options.polish_transcript {
+                "polish"
+            } else {
+                "raw"
+            },
+        ],
+    );
+    let polish_fp = match (
+        &task.options.polish_service_id,
+        &task.options.polish_base_url,
+    ) {
+        (Some(id), Some(endpoint)) => checkpoint::fingerprint(&[&polish_fp, id, endpoint]),
+        _ => polish_fp,
+    };
     if task.kind == TaskKind::Document {
         if cp.document_complete && checkpoint::matches(&cp.document_fingerprint, &polish_fp) {
             if let Some(markdown) = &cp.document_markdown {
@@ -574,13 +640,17 @@ fn run_inner(
             }
         }
         let translation_content_fp = segment_content_fingerprint(task, true)?;
-        let translation_fp = checkpoint::fingerprint(&[
-            &polish_fp,
-            &translation_content_fp,
-            &task.options.translate_model,
-            &task.target_language,
-            &serde_json::to_string(&task.options.glossary).map_err(|error| error.to_string())?,
-        ]);
+        let translation_fp = model_fingerprint(
+            task.options.translate_thinking,
+            &[
+                &polish_fp,
+                &translation_content_fp,
+                &task.options.translate_model,
+                &task.target_language,
+                &serde_json::to_string(&task.options.glossary)
+                    .map_err(|error| error.to_string())?,
+            ],
+        );
         if cp.translation_complete
             && checkpoint::matches(&cp.translation_fingerprint, &translation_fp)
             && task.segments.iter().all(|segment| {
@@ -643,7 +713,12 @@ fn run_inner(
 
     if task.options.burn_subtitles {
         let ffmpeg = runtime.ffmpeg.as_ref().ok_or("烧录需要 FFmpeg")?;
-        let sub = match task.options.burn_subtitle_mode {
+        let burn_mode = if extract_only {
+            SubtitleBurnMode::Original
+        } else {
+            task.options.burn_subtitle_mode
+        };
+        let sub = match burn_mode {
             SubtitleBurnMode::Original => task
                 .output_artifacts
                 .as_ref()
@@ -698,6 +773,14 @@ fn run_inner(
         }
     }
     Ok(())
+}
+
+fn model_fingerprint(thinking: ModelThinking, parts: &[&str]) -> String {
+    let base = checkpoint::fingerprint(parts);
+    if thinking.level == super::model::ThinkingLevel::Default {
+        return base;
+    }
+    format!("{base}|{thinking:?}")
 }
 
 fn segment_content_fingerprint(
@@ -1133,6 +1216,136 @@ mod tests {
         };
         let task = run_task(task, &runtime, &AbortFlag::new(), &mut hooks);
         assert_eq!(task.status, TaskStatus::Completed);
+    }
+
+    #[test]
+    fn split_services_send_requests_with_their_own_models_and_keys() {
+        use std::{
+            io::{BufRead, BufReader, Read, Write},
+            net::TcpListener,
+            time::Duration,
+        };
+
+        use super::super::{
+            model::{ThinkingLevel, ThinkingProtocol},
+            settings::{LlmServiceConfig, ModelRoute},
+        };
+
+        fn server(
+            expected_model: &'static str,
+            expected_key: &'static str,
+            expected_effort: &'static str,
+            answer: &'static str,
+            requests: usize,
+        ) -> (String, std::thread::JoinHandle<()>) {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let thread = std::thread::spawn(move || {
+                for _ in 0..requests {
+                    let (mut socket, _) = listener.accept().unwrap();
+                    socket
+                        .set_read_timeout(Some(Duration::from_secs(5)))
+                        .unwrap();
+                    let mut reader = BufReader::new(&mut socket);
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    assert!(line.starts_with("POST /v1/chat/completions "));
+                    let mut length = None;
+                    let mut auth = None;
+                    loop {
+                        line.clear();
+                        assert!(reader.read_line(&mut line).unwrap() > 0);
+                        if line == "\r\n" {
+                            break;
+                        }
+                        if let Some((name, value)) = line.split_once(':') {
+                            match name.to_ascii_lowercase().as_str() {
+                                "authorization" => auth = Some(value.trim().to_owned()),
+                                "content-length" => length = Some(value.trim().parse().unwrap()),
+                                _ => {}
+                            }
+                        }
+                    }
+                    assert_eq!(auth.unwrap(), format!("Bearer {expected_key}"));
+                    let mut payload = vec![0; length.unwrap()];
+                    reader.read_exact(&mut payload).unwrap();
+                    let request: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+                    assert_eq!(request["model"], expected_model);
+                    assert_eq!(request["reasoning_effort"], expected_effort);
+                    let response = serde_json::json!({
+                        "choices": [{ "message": { "content": answer }}]
+                    })
+                    .to_string();
+                    write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
+                }
+            });
+            (endpoint, thread)
+        }
+
+        let (translate_url, translate_server) =
+            server("subtitle-model", "translate-key", "none", "字幕译文", 1);
+        let (polish_url, polish_server) = server("style-model", "polish-key", "low", "润色正文", 2);
+        let mut settings = AppSettings {
+            llm_base_url: translate_url,
+            ..AppSettings::default()
+        };
+        settings.llm_services.push(LlmServiceConfig {
+            id: "polish-service".into(),
+            name: "润色服务".into(),
+            llm_base_url: polish_url,
+            translate_model: String::new(),
+            polish_model: String::new(),
+            translate_thinking: ModelThinking::default(),
+            polish_thinking: ModelThinking::default(),
+        });
+        let route = |service_id: &str, model: &str, level| ModelRoute {
+            service_id: service_id.into(),
+            model: model.into(),
+            thinking: ModelThinking {
+                level,
+                protocol: ThinkingProtocol::ReasoningEffort,
+            },
+        };
+        settings.translate_route = Some(route("legacy", "subtitle-model", ThinkingLevel::Off));
+        settings.polish_route = Some(route("polish-service", "style-model", ThinkingLevel::Low));
+
+        let dir = tempdir().unwrap();
+        let input = dir.path().join("input.srt");
+        fs::write(&input, "1\n00:00:00,000 --> 00:00:01,000\nHello\n").unwrap();
+        let mut hooks = PipelineHooks {
+            on_event: Box::new(|_| {}),
+        };
+        for kind in [TaskKind::Subtitle, TaskKind::Document] {
+            let task = create_task_from_input(
+                input.to_str().unwrap(),
+                kind,
+                &settings,
+                SubtitleProcessingMode::Translate,
+                false,
+                SubtitleBurnMode::Original,
+            )
+            .unwrap();
+            let runtime = Runtime::for_task(&settings, &task, "translate-key", "polish-key");
+            let task = run_task(task, &runtime, &AbortFlag::new(), &mut hooks);
+            assert_eq!(
+                task.status,
+                TaskStatus::Completed,
+                "{:?}",
+                task.error_message
+            );
+            if kind == TaskKind::Subtitle {
+                assert_eq!(task.segments[0].polished_text.as_deref(), Some("润色正文"));
+                assert_eq!(
+                    task.segments[0].translated_text.as_deref(),
+                    Some("字幕译文")
+                );
+            } else {
+                let path = task.output_artifacts.unwrap().polished_markdown.unwrap();
+                assert!(fs::read_to_string(path).unwrap().contains("润色正文"));
+            }
+        }
+        translate_server.join().unwrap();
+        polish_server.join().unwrap();
     }
 
     struct RecordingCompleter(std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>);

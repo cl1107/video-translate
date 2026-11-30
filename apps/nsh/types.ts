@@ -24,18 +24,45 @@ export interface GlossaryEntry {
   target: string
 }
 
+export type ThinkingLevel = 'default' | 'off' | 'on' | 'low' | 'medium' | 'high'
+export type ThinkingProtocol =
+  | 'auto'
+  | 'open_ai'
+  | 'reasoning_effort'
+  | 'gemini'
+  | 'ollama'
+  | 'deep_seek'
+  | 'dash_scope'
+  | 'open_router'
+  | 'vllm_template'
+
+export interface ModelThinking {
+  level: ThinkingLevel
+  protocol: ThinkingProtocol
+}
+
+export interface ModelRoute {
+  service_id: string
+  model: string
+  thinking: ModelThinking
+}
+
 export interface LlmServiceConfig {
   id: string
   name: string
   llm_base_url: string
   translate_model: string
   polish_model: string
+  translate_thinking: ModelThinking
+  polish_thinking: ModelThinking
 }
 
 export interface AppSettings {
   asr_engine: string
   llm_services: LlmServiceConfig[]
   selected_llm_service_id: string
+  translate_route?: ModelRoute | null
+  polish_route?: ModelRoute | null
   llm_base_url: string
   translate_model: string
   polish_model: string
@@ -55,6 +82,10 @@ export interface AppSettings {
 
 export interface TaskRuntimeOptions {
   llm_service_id?: string | null
+  polish_service_id?: string | null
+  polish_base_url?: string | null
+  translate_thinking: ModelThinking
+  polish_thinking: ModelThinking
   llm_base_url: string
   translate_model: string
   polish_model: string

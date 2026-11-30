@@ -2,7 +2,7 @@
 
 ## 安装 macOS 版
 
-从 [v0.9.1 发布页](https://github.com/cl1107/video-translate/releases/tag/v0.9.1) 下载 `video-translate-v0.9.1-mac-arm64-nsh.zip` 和 `SHA256SUMS.txt`。在下载目录核对校验和，解压后将「视频翻译助手.app」拖到「应用程序」。
+从 [v0.9.2 发布页](https://github.com/cl1107/video-translate/releases/tag/v0.9.2) 下载 `video-translate-v0.9.2-mac-arm64-nsh.zip` 和 `SHA256SUMS.txt`。在下载目录核对校验和，解压后将「视频翻译助手.app」拖到「应用程序」。
 
 ```sh
 shasum -a 256 -c SHA256SUMS.txt
@@ -58,10 +58,10 @@ nsh --version
 nsh run apps/nsh
 ```
 
-以下快捷脚本需要 Node.js 22.13+ 与 pnpm 11.17.0。在终端获取 v0.9.1 源码，再从仓库根目录运行所需命令。
+以下快捷脚本需要 Node.js 22.13+ 与 pnpm 11.17.0。在终端获取 v0.9.2 源码，再从仓库根目录运行所需命令。
 
 ```sh
-git clone --branch v0.9.1 https://github.com/cl1107/video-translate.git
+git clone --branch v0.9.2 https://github.com/cl1107/video-translate.git
 cd video-translate
 pnpm install --ignore-scripts
 pnpm build:desktop

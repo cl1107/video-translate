@@ -199,12 +199,53 @@ pub struct GlossaryEntry {
     pub target: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingLevel {
+    #[default]
+    Default,
+    Off,
+    On,
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingProtocol {
+    #[default]
+    Auto,
+    OpenAi,
+    ReasoningEffort,
+    Gemini,
+    Ollama,
+    DeepSeek,
+    DashScope,
+    OpenRouter,
+    VllmTemplate,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ModelThinking {
+    pub level: ThinkingLevel,
+    pub protocol: ThinkingProtocol,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TaskRuntimeOptions {
     pub llm_service_id: Option<String>,
+    #[serde(default)]
+    pub polish_service_id: Option<String>,
+    #[serde(default)]
+    pub polish_base_url: Option<String>,
     pub llm_base_url: String,
     pub translate_model: String,
     pub polish_model: String,
+    #[serde(default)]
+    pub translate_thinking: ModelThinking,
+    #[serde(default)]
+    pub polish_thinking: ModelThinking,
     pub glossary: Vec<GlossaryEntry>,
     pub asr_engine: String,
     pub burn_subtitles: bool,

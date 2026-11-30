@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::model::GlossaryEntry;
+use super::model::{GlossaryEntry, ModelThinking, ThinkingLevel, ThinkingProtocol};
 
 pub trait Completer: Send + Sync {
     fn complete(&self, system: &str, user: &str) -> Result<String, String>;
@@ -27,6 +27,8 @@ pub struct OpenAiCompleter {
     pub base_url: String,
     pub api_key: String,
     pub model: String,
+    translate_thinking: ModelThinking,
+    polish_thinking: ModelThinking,
 }
 
 pub fn normalize_base_url(raw: &str) -> String {
@@ -35,6 +37,9 @@ pub fn normalize_base_url(raw: &str) -> String {
         return url;
     }
     let lower = url.to_ascii_lowercase();
+    if lower == "https://generativelanguage.googleapis.com/v1beta/openai" {
+        return url;
+    }
     if !lower
         .rsplit('/')
         .next()
@@ -62,18 +67,24 @@ impl OpenAiCompleter {
                 api_key.trim().into()
             },
             model: model.trim().into(),
+            translate_thinking: ModelThinking::default(),
+            polish_thinking: ModelThinking::default(),
         })
     }
-}
-
-impl Completer for OpenAiCompleter {
-    fn complete(&self, system: &str, user: &str) -> Result<String, String> {
-        self.complete_with_model(&self.model, system, user)
+    pub fn with_thinking(mut self, translate: ModelThinking, polish: ModelThinking) -> Self {
+        self.translate_thinking = translate;
+        self.polish_thinking = polish;
+        self
     }
 
-    fn complete_with_model(&self, model: &str, system: &str, user: &str) -> Result<String, String> {
-        let url = format!("{}/chat/completions", self.base_url);
-        let body = json!({
+    fn request_body(
+        &self,
+        model: &str,
+        system: &str,
+        user: &str,
+        thinking: ModelThinking,
+    ) -> Result<Value, String> {
+        let mut body = json!({
             "model": if model.trim().is_empty() { &self.model } else { model },
             "temperature": 0.1,
             "max_tokens": 2000,
@@ -82,6 +93,19 @@ impl Completer for OpenAiCompleter {
                 {"role": "user", "content": user}
             ]
         });
+        apply_thinking(&mut body, &self.base_url, thinking)?;
+        Ok(body)
+    }
+
+    fn request(
+        &self,
+        model: &str,
+        system: &str,
+        user: &str,
+        thinking: ModelThinking,
+    ) -> Result<String, String> {
+        let body = self.request_body(model, system, user, thinking)?;
+        let url = format!("{}/chat/completions", self.base_url);
         let response = ureq::post(&url)
             .timeout(std::time::Duration::from_secs(120))
             .set("Authorization", &format!("Bearer {}", self.api_key))
@@ -108,6 +132,132 @@ impl Completer for OpenAiCompleter {
         }
         Ok(content.to_string())
     }
+}
+
+impl Completer for OpenAiCompleter {
+    fn complete(&self, system: &str, user: &str) -> Result<String, String> {
+        self.request(&self.model, system, user, self.translate_thinking)
+    }
+
+    fn complete_with_model(&self, model: &str, system: &str, user: &str) -> Result<String, String> {
+        self.request(model, system, user, self.polish_thinking)
+    }
+}
+
+fn endpoint_thinking_protocol(base_url: &str) -> ThinkingProtocol {
+    let host = base_url
+        .split_once("://")
+        .and_then(|(_, rest)| rest.split('/').next())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match host.as_str() {
+        "api.openai.com" => ThinkingProtocol::OpenAi,
+        "generativelanguage.googleapis.com" => ThinkingProtocol::Gemini,
+        "ollama.com" => ThinkingProtocol::Ollama,
+        "api.deepseek.com" => ThinkingProtocol::DeepSeek,
+        "dashscope.aliyuncs.com" | "dashscope-intl.aliyuncs.com" | "dashscope-us.aliyuncs.com" => {
+            ThinkingProtocol::DashScope
+        }
+        "openrouter.ai" => ThinkingProtocol::OpenRouter,
+        _ => ThinkingProtocol::Auto,
+    }
+}
+
+fn apply_thinking(body: &mut Value, base_url: &str, thinking: ModelThinking) -> Result<(), String> {
+    use ThinkingLevel::{Default, High, Low, Medium, Off};
+    use ThinkingProtocol::{
+        Auto, DashScope, DeepSeek, Gemini, Ollama, OpenAi, OpenRouter, ReasoningEffort,
+        VllmTemplate,
+    };
+
+    let level = thinking.level;
+    if level == Default {
+        return Ok(());
+    }
+    let protocol = match thinking.protocol {
+        Auto => endpoint_thinking_protocol(base_url),
+        explicit => explicit,
+    };
+    let effort = match level {
+        Low => Some("low"),
+        Medium => Some("medium"),
+        High => Some("high"),
+        _ => None,
+    };
+    let enabled = level != Off;
+    let model = body["model"]
+        .as_str()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+
+    match protocol {
+        Auto => return Err("无法自动识别此端点的思考协议，请在模型设置中手动选择".into()),
+        OpenAi | ReasoningEffort | Gemini | Ollama => {
+            if !enabled {
+                if protocol == Gemini
+                    && (model.starts_with("gemini-2.5-pro")
+                        || model.starts_with("gemini-3")
+                        || model.starts_with("gemini-4"))
+                {
+                    return Err("该 Gemini 模型不支持关闭思考，可尝试选择低级别".into());
+                }
+                if protocol == Ollama && (model == "gpt-oss" || model.starts_with("gpt-oss:")) {
+                    return Err("GPT-OSS 不支持关闭思考，可选择低级别".into());
+                }
+            }
+            body["reasoning_effort"] = json!(if enabled {
+                effort.unwrap_or("medium")
+            } else {
+                "none"
+            });
+            if protocol == OpenAi {
+                let fields = body.as_object_mut().expect("completion request object");
+                fields.remove("temperature");
+                fields.remove("max_tokens");
+                fields.insert(
+                    "max_completion_tokens".into(),
+                    json!(if enabled { 8192 } else { 2000 }),
+                );
+            }
+        }
+        DeepSeek => {
+            body["thinking"] = json!({ "type": if enabled { "enabled" } else { "disabled" } });
+            if let Some(effort) = effort {
+                body["reasoning_effort"] = json!(match effort {
+                    "low" => "low",
+                    "medium" => "high",
+                    _ => "max",
+                });
+            }
+        }
+        DashScope => {
+            body["enable_thinking"] = json!(enabled);
+            if let Some(budget) = match level {
+                Low => Some(1024),
+                Medium => Some(2048),
+                High => Some(4096),
+                _ => None,
+            } {
+                body["thinking_budget"] = json!(budget);
+            }
+        }
+        OpenRouter => {
+            body["reasoning"] = match effort {
+                Some(effort) => json!({ "enabled": true, "effort": effort }),
+                None => json!({ "enabled": enabled }),
+            };
+        }
+        VllmTemplate => {
+            if effort.is_some() {
+                return Err("此 vLLM 思考协议只提供开关，请选择开启或关闭".into());
+            }
+            body["chat_template_kwargs"] = json!({ "enable_thinking": enabled });
+        }
+    }
+    if enabled && protocol != OpenAi {
+        body["max_tokens"] = json!(8192);
+    }
+    Ok(())
 }
 
 pub fn list_models(base_url: &str, api_key: &str) -> Result<Vec<String>, String> {
@@ -202,6 +352,143 @@ mod tests {
             "http://127.0.0.1:11434/v1"
         );
     }
+    #[test]
+    fn thinking_controls_match_the_endpoint_protocol() {
+        use ThinkingLevel::{Default, High, Low, Medium, Off, On};
+        use ThinkingProtocol::{Auto, Ollama, ReasoningEffort, VllmTemplate};
+
+        for (url, model, protocol, level, pointer, expected) in [
+            (
+                "https://api.openai.com",
+                "gpt-5.4",
+                Auto,
+                Off,
+                "/reasoning_effort",
+                json!("none"),
+            ),
+            (
+                "https://api.deepseek.com",
+                "deepseek-flash",
+                Auto,
+                High,
+                "/reasoning_effort",
+                json!("max"),
+            ),
+            (
+                "https://api.deepseek.com",
+                "deepseek-flash",
+                Auto,
+                Off,
+                "/thinking/type",
+                json!("disabled"),
+            ),
+            (
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                "qwen-plus",
+                Auto,
+                Medium,
+                "/thinking_budget",
+                json!(2048),
+            ),
+            (
+                "https://openrouter.ai/api/v1",
+                "vendor/model",
+                Auto,
+                Off,
+                "/reasoning/enabled",
+                json!(false),
+            ),
+            (
+                "https://generativelanguage.googleapis.com/v1beta/openai/",
+                "gemini-3-flash",
+                Auto,
+                Low,
+                "/reasoning_effort",
+                json!("low"),
+            ),
+            (
+                "http://localhost:11434",
+                "qwen3",
+                Ollama,
+                Off,
+                "/reasoning_effort",
+                json!("none"),
+            ),
+            (
+                "http://localhost:8000",
+                "custom",
+                VllmTemplate,
+                On,
+                "/chat_template_kwargs/enable_thinking",
+                json!(true),
+            ),
+            (
+                "http://localhost:8000",
+                "custom",
+                ReasoningEffort,
+                Low,
+                "/max_tokens",
+                json!(8192),
+            ),
+        ] {
+            let client = OpenAiCompleter::new(url, "", model).unwrap();
+            let body = client
+                .request_body("", "system", "user", ModelThinking { level, protocol })
+                .unwrap();
+            assert_eq!(body.pointer(pointer), Some(&expected), "{url}");
+            if url == "https://api.openai.com" {
+                assert_eq!(body["max_completion_tokens"], 2000);
+                assert!(body.get("max_tokens").is_none());
+                assert!(body.get("temperature").is_none());
+            }
+        }
+
+        let client = OpenAiCompleter::new("http://localhost", "", "custom").unwrap();
+        let body = client
+            .request_body(
+                "",
+                "system",
+                "user",
+                ModelThinking {
+                    level: Default,
+                    protocol: Auto,
+                },
+            )
+            .unwrap();
+        assert_eq!(body["max_tokens"], 2000);
+        assert!(body.get("reasoning_effort").is_none());
+        assert!(
+            client
+                .request_body(
+                    "",
+                    "system",
+                    "user",
+                    ModelThinking {
+                        level: Off,
+                        protocol: Auto
+                    }
+                )
+                .is_err()
+        );
+        assert!(
+            client
+                .request_body(
+                    "gpt-oss:20b",
+                    "system",
+                    "user",
+                    ModelThinking {
+                        level: Off,
+                        protocol: Ollama
+                    }
+                )
+                .is_err()
+        );
+        assert_eq!(
+            normalize_base_url("https://generativelanguage.googleapis.com/v1beta/openai/"),
+            "https://generativelanguage.googleapis.com/v1beta/openai"
+        );
+    }
+
     #[test]
     fn rejects_missing_or_truncated_completion_content() {
         use std::{

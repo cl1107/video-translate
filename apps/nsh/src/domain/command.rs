@@ -7,12 +7,14 @@ use std::{
 pub fn common_bin_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Ok(prefix) = env::var("HOMEBREW_PREFIX") {
-        dirs.push(PathBuf::from(prefix).join("bin"));
-        dirs.push(PathBuf::from(env::var("HOMEBREW_PREFIX").unwrap()).join("opt/ffmpeg-full/bin"));
+        let prefix = PathBuf::from(prefix);
+        dirs.push(prefix.join("opt/ffmpeg-full/bin"));
+        dirs.push(prefix.join("bin"));
     }
     dirs.extend([
-        PathBuf::from("/opt/homebrew/bin"),
         PathBuf::from("/opt/homebrew/opt/ffmpeg-full/bin"),
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/opt/ffmpeg-full/bin"),
         PathBuf::from("/usr/local/bin"),
         PathBuf::from("/usr/bin"),
     ]);
@@ -23,32 +25,33 @@ pub fn common_bin_dirs() -> Vec<PathBuf> {
 }
 
 pub fn resolve_command(name: &str) -> Option<PathBuf> {
-    if let Ok(explicit) = env::var(format!("{}_PATH", name.to_ascii_uppercase())) {
-        let path = PathBuf::from(explicit);
-        if is_executable(&path) {
-            return Some(path);
+    resolve_command_all(name).into_iter().next()
+}
+
+pub fn resolve_command_all(name: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut push_unique = |candidate: PathBuf| {
+        if is_executable(&candidate) && !found.contains(&candidate) {
+            found.push(candidate);
         }
+    };
+    if let Ok(explicit) = env::var(format!("{}_PATH", name.to_ascii_uppercase())) {
+        push_unique(PathBuf::from(explicit));
     }
     if name.contains(std::path::MAIN_SEPARATOR) {
-        let path = PathBuf::from(name);
-        return is_executable(&path).then_some(path);
+        push_unique(PathBuf::from(name));
+        return found;
     }
     if let Ok(path_var) = env::var("PATH") {
         for dir in env::split_paths(&path_var) {
-            let candidate = dir.join(command_file(name));
-            if is_executable(&candidate) {
-                return Some(candidate);
-            }
+            push_unique(dir.join(command_file(name)));
         }
     }
     // Finder 启动的应用 PATH 通常没有 Homebrew / ~/.local/bin。
     for dir in common_bin_dirs() {
-        let candidate = dir.join(command_file(name));
-        if is_executable(&candidate) {
-            return Some(candidate);
-        }
+        push_unique(dir.join(command_file(name)));
     }
-    None
+    found
 }
 
 fn command_file(name: &str) -> String {
