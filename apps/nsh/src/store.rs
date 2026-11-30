@@ -66,6 +66,9 @@ struct AppState {
     message: String,
     checks: Vec<CheckResult>,
     api_keys: HashMap<String, String>,
+    onboarding_open: bool,
+    checking_system: bool,
+    downloading_sensevoice: bool,
 }
 
 impl AppState {
@@ -85,6 +88,9 @@ impl AppState {
             }
             Err(err) => (Vec::new(), format!("读取任务失败: {err}")),
         };
+        let onboarding_open = !settings.onboarding_completed
+            && tasks.is_empty()
+            && settings.llm_base_url.trim().is_empty();
         Self {
             tasks,
             settings,
@@ -97,6 +103,9 @@ impl AppState {
             message: load_error,
             checks: Vec::new(),
             api_keys: load_api_keys(),
+            onboarding_open,
+            checking_system: false,
+            downloading_sensevoice: false,
         }
     }
 }
@@ -104,6 +113,10 @@ impl AppState {
 #[derive(Serialize)]
 struct Snapshot {
     app_version: String,
+    platform: String,
+    onboarding_open: bool,
+    checking_system: bool,
+    downloading_sensevoice: bool,
     kind: String,
     panel: String,
     path_draft: String,
@@ -126,6 +139,10 @@ fn build_snapshot(state: &Mutex<AppState>) -> nsh_core::JsonValue {
         .unwrap_or_default();
     serde_json::to_value(Snapshot {
         app_version: env!("CARGO_PKG_VERSION").to_owned(),
+        platform: std::env::consts::OS.to_owned(),
+        onboarding_open: ws.onboarding_open,
+        checking_system: ws.checking_system,
+        downloading_sensevoice: ws.downloading_sensevoice,
         kind: ws.kind.as_str().to_owned(),
         panel: ws.panel.as_str().to_owned(),
         path_draft: ws.path_draft.clone(),
@@ -210,6 +227,37 @@ fn open_local_path(target: &Path, reveal: bool) -> Result<(), String> {
     }
 }
 
+fn open_external_url(url: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("仅支持打开 http/https 链接".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map(|_| ())
+            .map_err(|err| err.to_string())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", trimmed])
+            .spawn()
+            .map(|_| ())
+            .map_err(|err| err.to_string())
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map(|_| ())
+            .map_err(|err| err.to_string())
+    }
+}
+
 fn load_settings() -> AppSettings {
     fs::read_to_string(settings_path())
         .ok()
@@ -233,6 +281,25 @@ fn run_pipeline_now(
         on_event: Box::new(move |event| on_event(event.task)),
     };
     Ok(run_task(task, &runtime, flag.as_ref(), &mut hooks))
+}
+
+fn configure_test_env(onboarding_completed: bool) -> String {
+    let dir = std::env::temp_dir().join(format!("vt-nsh-{}", crate::domain::model::new_id()));
+    let _ = fs::create_dir_all(&dir);
+    unsafe {
+        std::env::set_var("VIDEO_TRANSLATE_DATA_DIR", &dir);
+        std::env::set_var("VIDEO_TRANSLATE_MOCK_ASR", "1");
+        std::env::set_var("VIDEO_TRANSLATE_MOCK_LLM", "1");
+        std::env::remove_var("VIDEO_TRANSLATE_SYNC");
+    }
+    let mut settings = crate::domain::settings::AppSettings::default();
+    settings.mock_asr = true;
+    settings.mock_llm = true;
+    settings.onboarding_completed = onboarding_completed;
+    if let Ok(raw) = serde_json::to_vec_pretty(&settings) {
+        let _ = fs::write(crate::domain::paths::settings_path(), raw);
+    }
+    dir.to_string_lossy().into_owned()
 }
 
 /// 桌面工作区：任务、设置与流水线。
@@ -262,21 +329,12 @@ impl Workspace {
 
     /// 测试前设置隔离数据目录与模拟流水线，返回数据目录。
     pub fn configure_test(_sync: bool) -> String {
-        let dir = std::env::temp_dir().join(format!("vt-nsh-{}", crate::domain::model::new_id()));
-        let _ = fs::create_dir_all(&dir);
-        unsafe {
-            std::env::set_var("VIDEO_TRANSLATE_DATA_DIR", &dir);
-            std::env::set_var("VIDEO_TRANSLATE_MOCK_ASR", "1");
-            std::env::set_var("VIDEO_TRANSLATE_MOCK_LLM", "1");
-            std::env::remove_var("VIDEO_TRANSLATE_SYNC");
-        }
-        let mut settings = crate::domain::settings::AppSettings::default();
-        settings.mock_asr = true;
-        settings.mock_llm = true;
-        if let Ok(raw) = serde_json::to_vec_pretty(&settings) {
-            let _ = fs::write(crate::domain::paths::settings_path(), raw);
-        }
-        dir.to_string_lossy().into_owned()
+        configure_test_env(true)
+    }
+
+    /// 测试首次启动引导页：使用隔离数据目录并保持未完成首次引导状态。
+    pub fn configure_test_first_run() -> String {
+        configure_test_env(false)
     }
 
     /// 当前工作区快照。
@@ -888,11 +946,20 @@ impl Workspace {
 
     /// 系统自检。
     pub async fn run_system_check(this: Instance<Self>) {
+        this.with(|ws| {
+            let mut state = ws.state.lock().expect("workspace");
+            state.checking_system = true;
+            drop(state);
+            ws.notify();
+        });
         let results = match blocking(system_check::run_checks).await {
             Ok(results) => results,
             Err(err) => {
                 this.with(|ws| {
-                    ws.set_message_inner(format!("系统自检失败: {err}"));
+                    let mut state = ws.state.lock().expect("workspace");
+                    state.checking_system = false;
+                    state.message = format!("系统自检失败: {err}");
+                    drop(state);
                     ws.notify();
                 });
                 return;
@@ -900,6 +967,7 @@ impl Workspace {
         };
         this.with(|ws| {
             let mut state = ws.state.lock().expect("workspace");
+            state.checking_system = false;
             state.checks = results;
             state.message = "系统自检完成".into();
             drop(state);
@@ -910,23 +978,63 @@ impl Workspace {
     /// 下载 SenseVoice 模型。
     pub async fn download_sensevoice(this: Instance<Self>) {
         this.with(|ws| {
-            ws.set_message_inner("正在下载 SenseVoice…".into());
+            let mut state = ws.state.lock().expect("workspace");
+            state.downloading_sensevoice = true;
+            state.message = "正在下载 SenseVoice…".into();
+            drop(state);
             ws.notify();
         });
         match blocking(crate::domain::asr::ensure_sensevoice).await {
-            Ok(Ok(paths)) => this.with(|ws| {
-                ws.set_message_inner(format!("SenseVoice 已就绪: {}", paths.dir.display()));
-                ws.notify();
-            }),
+            Ok(Ok(paths)) => {
+                let refreshed = blocking(system_check::run_checks).await.ok();
+                this.with(|ws| {
+                    let mut state = ws.state.lock().expect("workspace");
+                    state.downloading_sensevoice = false;
+                    if let Some(checks) = refreshed {
+                        state.checks = checks;
+                    }
+                    state.message = format!("SenseVoice 已就绪: {}", paths.dir.display());
+                    drop(state);
+                    ws.notify();
+                });
+            }
             Ok(Err(err)) => this.with(|ws| {
-                ws.set_message_inner(err);
+                let mut state = ws.state.lock().expect("workspace");
+                state.downloading_sensevoice = false;
+                state.message = err;
+                drop(state);
                 ws.notify();
             }),
             Err(_) => this.with(|ws| {
-                ws.set_message_inner("下载失败".into());
+                let mut state = ws.state.lock().expect("workspace");
+                state.downloading_sensevoice = false;
+                state.message = "下载失败".into();
+                drop(state);
                 ws.notify();
             }),
         }
+    }
+
+    /// 完成首次启动引导并进入工作区。
+    pub fn complete_onboarding(&self) {
+        let mut state = self.state.lock().expect("workspace");
+        state.onboarding_open = false;
+        state.settings.onboarding_completed = true;
+        let to_save = state.settings.clone();
+        drop(state);
+        if let Ok(raw) = serde_json::to_vec_pretty(&to_save) {
+            let _ = paths::ensure_dir(&paths::data_dir());
+            let _ = fs::write(settings_path(), raw);
+        }
+        self.notify();
+    }
+
+    /// 重新打开环境引导页。
+    pub fn open_onboarding(&self) {
+        let mut state = self.state.lock().expect("workspace");
+        state.onboarding_open = true;
+        drop(state);
+        self.notify();
     }
 
     /// 获取当前服务返回的完整模型列表。
@@ -1043,6 +1151,14 @@ impl Workspace {
         #[cfg(not(target_os = "macos"))]
         {
             self.set_message_inner("当前系统不支持在 Finder 中显示应用".into());
+            self.notify();
+        }
+    }
+
+    /// 用系统默认浏览器打开外部链接。
+    pub fn open_url(&self, url: String) {
+        if let Err(err) = open_external_url(&url) {
+            self.set_message_inner(format!("无法打开链接: {err}"));
             self.notify();
         }
     }

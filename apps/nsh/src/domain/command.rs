@@ -6,20 +6,41 @@ use std::{
 
 pub fn common_bin_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Ok(prefix) = env::var("HOMEBREW_PREFIX") {
-        let prefix = PathBuf::from(prefix);
-        dirs.push(prefix.join("opt/ffmpeg-full/bin"));
-        dirs.push(prefix.join("bin"));
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(local_app_data) = env::var("LOCALAPPDATA") {
+            let local = PathBuf::from(local_app_data);
+            dirs.push(local.join("Microsoft/WinGet/Links"));
+            dirs.push(local.join("Microsoft/WinGet/Packages"));
+        }
+        if let Some(home) = dirs::home_dir() {
+            dirs.push(home.join("scoop/shims"));
+            dirs.push(home.join(".local/bin"));
+        }
+        dirs.extend([
+            PathBuf::from(r"C:\ffmpeg\bin"),
+            PathBuf::from(r"C:\Program Files\ffmpeg\bin"),
+            PathBuf::from(r"C:\ProgramData\chocolatey\bin"),
+            PathBuf::from(r"C:\Program Files\nodejs"),
+        ]);
     }
-    dirs.extend([
-        PathBuf::from("/opt/homebrew/opt/ffmpeg-full/bin"),
-        PathBuf::from("/opt/homebrew/bin"),
-        PathBuf::from("/usr/local/opt/ffmpeg-full/bin"),
-        PathBuf::from("/usr/local/bin"),
-        PathBuf::from("/usr/bin"),
-    ]);
-    if let Some(home) = dirs::home_dir() {
-        dirs.push(home.join(".local/bin"));
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Ok(prefix) = env::var("HOMEBREW_PREFIX") {
+            let prefix = PathBuf::from(prefix);
+            dirs.push(prefix.join("opt/ffmpeg-full/bin"));
+            dirs.push(prefix.join("bin"));
+        }
+        dirs.extend([
+            PathBuf::from("/opt/homebrew/opt/ffmpeg-full/bin"),
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/opt/ffmpeg-full/bin"),
+            PathBuf::from("/usr/local/bin"),
+            PathBuf::from("/usr/bin"),
+        ]);
+        if let Some(home) = dirs::home_dir() {
+            dirs.push(home.join(".local/bin"));
+        }
     }
     dirs
 }

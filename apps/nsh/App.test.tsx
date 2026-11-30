@@ -192,3 +192,36 @@ test('translation and polishing keep separate providers and custom model IDs', a
   expect(app.shows('id:润色模型')).toBe(false)
   expect(app.enabled('删除当前服务')).toBe(true)
 })
+
+test('first-run onboarding checks environment and shows macOS and Windows guides', async () => {
+  Workspace.configureTestFirstRun()
+  const app = await open('.', { width: 1200, height: 800, platform: 'macos' })
+  await app.waitFor('欢迎使用视频翻译助手')
+  await app.waitUntil(() => app.shows('重新检测'), { timeout: 8000 })
+
+  await app.press('Windows')
+  await app.waitFor('text:/winget install Gyan\\.FFmpeg/')
+  expect(app.shows('text:/scoop install ffmpeg/')).toBe(true)
+  expect(app.shows('text:/方式三 · 手动下载压缩包/')).toBe(true)
+
+  await app.press('macOS')
+  await app.waitFor('text:/brew install ffmpeg-full/')
+  await app.press('复制命令')
+  await app.waitFor('已复制安装命令')
+  expect(app.clipboard()).toBe('brew install ffmpeg-full')
+
+  await app.press('text:/^(开始使用|跳过，先进入工作区)$/')
+  await app.waitFor('添加要生成字幕的视频')
+
+  const reopened = new Workspace()
+  expect(reopened.snapshot()).toMatchObject({
+    onboarding_open: false,
+    settings: { onboarding_completed: true },
+  })
+  reopened.dispose()
+
+  await app.press('设置')
+  await app.press('系统')
+  await app.press('环境引导')
+  await app.waitFor('欢迎使用视频翻译助手')
+}, 20000)

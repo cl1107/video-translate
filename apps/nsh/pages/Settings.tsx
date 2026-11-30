@@ -14,7 +14,13 @@ import {
   SectionCard,
   ThemeButton,
 } from '../components/ui'
-import { patchSettings, selectedService, state, workspace } from '../store'
+import {
+  patchSettings,
+  selectedService,
+  settingsCategory,
+  state,
+  workspace,
+} from '../store'
 
 import type {
   ModelRoute,
@@ -216,7 +222,7 @@ ${result.message}`
 }
 
 export function SettingsPage() {
-  const category = signal(0)
+  const category = settingsCategory
   const glossarySource = signal('')
   const glossaryTarget = signal('')
   const settings = () => state().settings
@@ -745,14 +751,24 @@ export function SettingsPage() {
                     Lite（免授权）」或已在浏览器登录的来源并重试任务。
                   </Text>
                 </If>
-                <View class="flex-row gap-2">
+                <View class="flex-row flex-wrap gap-2">
                   <OutlineButton
-                    label="系统自检"
+                    label={state().checking_system ? '检测中…' : '系统自检'}
+                    disabled={state().checking_system}
                     onPress={() => void workspace.runSystemCheck()}
                   />
                   <OutlineButton
-                    label="下载 SenseVoice"
+                    label={
+                      state().downloading_sensevoice
+                        ? '下载中…'
+                        : '下载 SenseVoice'
+                    }
+                    disabled={state().downloading_sensevoice}
                     onPress={() => void workspace.downloadSensevoice()}
+                  />
+                  <OutlineButton
+                    label="环境引导"
+                    onPress={() => workspace.openOnboarding()}
                   />
                 </View>
                 <If when={state().checks.length > 0}>

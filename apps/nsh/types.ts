@@ -78,6 +78,7 @@ export interface AppSettings {
   download_cookie_browser: string
   mock_asr: boolean
   mock_llm: boolean
+  onboarding_completed: boolean
 }
 
 export interface TaskRuntimeOptions {
@@ -174,6 +175,10 @@ export interface CheckResult {
 
 export interface Snapshot {
   app_version: string
+  platform: string
+  onboarding_open: boolean
+  checking_system: boolean
+  downloading_sensevoice: boolean
   kind: TaskKind
   panel: Panel
   path_draft: string

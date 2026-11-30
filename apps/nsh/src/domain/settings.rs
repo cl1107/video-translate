@@ -54,6 +54,8 @@ pub struct AppSettings {
     pub download_cookie_browser: String,
     pub mock_asr: bool,
     pub mock_llm: bool,
+    #[serde(default)]
+    pub onboarding_completed: bool,
 }
 
 pub static DEFAULT_APP_SETTINGS: std::sync::LazyLock<AppSettings> =
@@ -86,6 +88,7 @@ pub static DEFAULT_APP_SETTINGS: std::sync::LazyLock<AppSettings> =
         download_cookie_browser: "auto".to_string(),
         mock_asr: false,
         mock_llm: false,
+        onboarding_completed: false,
     });
 
 impl Default for AppSettings {

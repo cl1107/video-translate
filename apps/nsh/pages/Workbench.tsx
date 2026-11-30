@@ -16,11 +16,13 @@ import {
   ThemeButton,
 } from '../components/ui'
 import { pushReview } from '../nav'
+import { OnboardingPage } from './Onboarding'
 import { SettingsPage } from './Settings'
 import {
   canReuseTask,
   formatStamp,
   isRunning,
+  openSettings,
   pathsFromUris,
   pickAndAdd,
   selectedTask,
@@ -82,7 +84,7 @@ function Header() {
           <NavButton
             name="settings"
             label="设置"
-            onPress={() => workspace.setPanel('settings')}
+            onPress={() => openSettings(0)}
           />
         </View>
       </View>
@@ -538,20 +540,23 @@ export function Workbench() {
     <NavPage
       title="视频翻译助手"
       header={
-        <If when={state().panel !== 'settings'}>
+        <If when={!state().onboarding_open && state().panel !== 'settings'}>
           <Header />
         </If>
       }
     >
       <View class="flex-1 bg-background">
         <Banner />
-        <If when={state().panel === 'add'}>
+        <If when={state().onboarding_open}>
+          <OnboardingPage />
+        </If>
+        <If when={!state().onboarding_open && state().panel === 'add'}>
           <AddPanel />
         </If>
-        <If when={state().panel === 'tasks'}>
+        <If when={!state().onboarding_open && state().panel === 'tasks'}>
           <TasksPanel />
         </If>
-        <If when={state().panel === 'settings'}>
+        <If when={!state().onboarding_open && state().panel === 'settings'}>
           <SettingsPage />
         </If>
       </View>

@@ -33,6 +33,12 @@ workspace.onChange(value => {
 })
 
 export const state = () => snap()
+export const settingsCategory = signal(0)
+
+export function openSettings(category = 0) {
+  settingsCategory.set(category)
+  workspace.setPanel('settings')
+}
 
 export function visibleTasks(): TranslationTask[] {
   const current = snap()
