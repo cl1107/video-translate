@@ -1,5 +1,6 @@
 import { expect, open, test } from 'nsh/test'
 import { Workspace } from 'video-translate/native'
+import type { Snapshot } from './types'
 
 const fixture = new URL('./tests/fixtures/sample.srt', import.meta.url).pathname
 
@@ -9,15 +10,44 @@ async function start(sync = true) {
   return { app, dir }
 }
 
+async function uncheckBurn(app: Awaited<ReturnType<typeof open>>) {
+  await app.press('烧录硬字幕')
+}
+
 test('shows the workbench', async () => {
   const { app } = await start()
   expect(app.texts()).toContain('视频翻译助手')
   expect(app.texts()).toContain('字幕')
-  expect(app.texts()).toContain('添加')
+  expect(app.shows('添加')).toBe(false)
+  expect(app.shows('字幕任务')).toBe(true)
+  expect(app.texts()).toContain('翻译字幕')
   expect(app.texts()).toContain('仅提取原文')
+  expect(app.texts()).toContain('烧录硬字幕')
+  const workspace = new Workspace()
+  expect(workspace.snapshot()).toMatchObject({
+    processing: 'translate',
+    burn: true,
+  })
+  workspace.dispose()
 })
 
-test('import srt from the path field', async () => {
+test('switching workflow updates both columns', async () => {
+  const { app } = await start()
+  await app.waitFor('视频翻译助手')
+  await uncheckBurn(app)
+  await app.type('text:本地文件、字幕或视频链接', fixture)
+  await app.press('开始')
+  await app.waitUntil(() => app.shows('text:/已完成/'), { timeout: 8000 })
+  await app.waitFor('字幕任务')
+  await app.press('文稿')
+  await app.waitFor('暂无文稿任务')
+  expect(app.shows('添加要整理的音视频')).toBe(true)
+  await app.press('字幕')
+  await app.waitFor('字幕任务')
+  expect(app.shows('已完成')).toBe(true)
+})
+
+test('import srt from the path field with burning enabled', async () => {
   const { app } = await start()
   await app.waitFor('视频翻译助手')
   await app.type('text:本地文件、字幕或视频链接', fixture)
@@ -25,8 +55,103 @@ test('import srt from the path field', async () => {
   await app.waitFor('text:/已完成/', { timeout: 8000 })
 })
 
+test('opens tasks in a sheet only when the window is narrow', async () => {
+  const { app } = await start()
+  await app.setViewport(820, 800)
+  expect(app.shows('字幕任务')).toBe(false)
+  await app.press('任务')
+  await app.waitFor('字幕任务')
+  await app.press('关闭')
+  await app.waitUntil(() => !app.shows('字幕任务'))
+  await app.setViewport(1200, 800)
+  await app.waitFor('字幕任务')
+  expect(app.shows('任务')).toBe(false)
+})
+
+test('task panel grows with the window and the divider can be dragged', async () => {
+  const { app } = await start()
+  const divider = 'label:调整任务栏宽度'
+  const x = () => app.layout(divider)?.x ?? 0
+  await app.waitFor(divider)
+  const originalRightWidth = 1200 - x()
+  await app.setViewport(1440, 800)
+  expect(1440 - x()).toBeGreaterThan(originalRightWidth)
+  const beforeDrag = x()
+  await app.drag(divider, { x: -100, y: 0 })
+  expect(x()).toBeLessThan(beforeDrag - 50)
+  const afterDrag = x()
+  await app.setViewport(820, 800)
+  expect(app.shows(divider)).toBe(false)
+  await app.setViewport(1440, 800)
+  expect(Math.abs(x() - afterDrag)).toBeLessThan(3)
+})
+
+test('imports multiple subtitle files and deletes a collapsed task', async () => {
+  Workspace.configureTest(true)
+  const other = new URL('./tests/fixtures/another.vtt', import.meta.url)
+    .pathname
+  const workspace = new Workspace()
+  workspace.setPathDraft('https://example.com/video')
+  await workspace.importSubtitles([fixture, other])
+  expect(workspace.snapshot()).toMatchObject({
+    path_draft: 'https://example.com/video',
+    burn: true,
+    tasks: [
+      {
+        status: 'completed',
+        options: {
+          burn_subtitles: false,
+          subtitle_processing_mode: 'translate',
+        },
+      },
+      {
+        status: 'completed',
+        options: {
+          burn_subtitles: false,
+          subtitle_processing_mode: 'translate',
+        },
+      },
+    ],
+  })
+  const tasks = (workspace.snapshot() as Snapshot).tasks
+  for (const task of tasks) {
+    expect(task.output_artifacts?.translated_subtitle?.endsWith('.srt')).toBe(
+      true
+    )
+  }
+  workspace.dispose()
+  const app = await open('.', { width: 1200, height: 800, platform: 'macos' })
+  await app.waitFor('another.vtt')
+  expect(app.enabled('label:打开产物目录 another.vtt')).toBe(true)
+  expect(app.shows('label:查看日志 another.vtt')).toBe(true)
+  expect(app.shows('校对工作台')).toBe(false)
+  expect(app.count('text:已完成')).toBe(2)
+  await app.hover('label:删除任务 another.vtt')
+  await app.waitFor('text:删除任务')
+  await app.press('label:删除任务 another.vtt')
+  await app.waitUntil(() => app.count('text:已完成') === 1)
+})
+
+test('subtitle import respects extract-only mode', async () => {
+  Workspace.configureTest(true)
+  const workspace = new Workspace()
+  workspace.setProcessing('extract')
+  await workspace.importSubtitles([fixture])
+  expect(workspace.snapshot()).toMatchObject({
+    tasks: [
+      {
+        status: 'completed',
+        options: { burn_subtitles: false, subtitle_processing_mode: 'extract' },
+        output_artifacts: { translated_subtitle: null },
+      },
+    ],
+  })
+  workspace.dispose()
+})
+
 test('copies the complete task error to the clipboard', async () => {
   const { app } = await start()
+  await uncheckBurn(app)
   const invalidSubtitle = new URL(
     './tests/fixtures/invalid.srt',
     import.meta.url
@@ -34,6 +159,7 @@ test('copies the complete task error to the clipboard', async () => {
   await app.type('text:本地文件、字幕或视频链接', invalidSubtitle)
   await app.press('开始')
   await app.waitFor('复制错误')
+  expect(app.enabled('label:打开产物目录 invalid.srt')).toBe(false)
   await app.press('复制错误')
   await app.waitFor('已复制到剪贴板')
   expect(app.clipboard()).toBe('字幕文件没有有效条目')
@@ -42,12 +168,10 @@ test('copies the complete task error to the clipboard', async () => {
 test('reuse transcript across subtitle and document workflows', async () => {
   const { app } = await start()
   await app.waitFor('视频翻译助手')
+  await uncheckBurn(app)
   await app.type('text:本地文件、字幕或视频链接', fixture)
   await app.press('开始')
   await app.waitUntil(() => app.shows('text:/已完成/'), { timeout: 8000 })
-  if (!app.shows('复用到文稿')) {
-    await app.press('text:/^任务/')
-  }
   await app.waitUntil(() => app.shows('复用到文稿'), { timeout: 8000 })
   expect(app.shows('复用到字幕')).toBe(false)
   await app.press('复用到文稿')
@@ -66,31 +190,42 @@ test('reuse transcript across subtitle and document workflows', async () => {
 test('shows and copies task logs', async () => {
   const { app } = await start()
   await app.waitFor('视频翻译助手')
+  await uncheckBurn(app)
   await app.type('text:本地文件、字幕或视频链接', fixture)
   await app.press('开始')
   await app.waitUntil(() => app.shows('text:/已完成/'), { timeout: 8000 })
-  if (!app.shows('查看日志')) {
-    await app.press('text:/^任务/')
-  }
-  await app.waitUntil(() => app.shows('查看日志'), { timeout: 8000 })
-  await app.press('查看日志')
+  await app.press('sample.srt')
+  await app.press('label:查看日志 sample.srt')
   await app.waitFor('text:/\\[success\\] 任务完成/', { timeout: 8000 })
   await app.press('复制日志')
   await app.waitFor('已复制到剪贴板')
-  expect(app.clipboard()).toContain('[success] 任务完成')
+  expect(app.clipboard()).toMatch(
+    /\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \[success\] 任务完成/
+  )
+  expect(app.clipboard()).toContain('任务 ID：')
+  expect(app.clipboard()).toContain('输出目录：')
 }, 20000)
 
 test('asynchronous import survives page switch and exports', async () => {
   const { app } = await start(false)
   await app.waitFor('视频翻译助手')
+  await uncheckBurn(app)
   await app.type('text:本地文件、字幕或视频链接', fixture)
   await app.press('开始')
   await app.press('设置')
   await app.press('返回工作区')
-  await app.press('text:/^任务/')
   await app.waitUntil(() => app.shows('text:/已完成/'), { timeout: 10000 })
   await app.press('校对工作台')
   await app.waitUntil(() => app.shows('应用时间'), { timeout: 8000 })
+  await app.waitFor('text:Hello from Native Shell')
+  await app.press('id:preview-translated')
+  await app.waitFor('text:译：Hello from Native Shell')
+  await app.press('id:preview-bilingual')
+  await app.waitUntil(() =>
+    app.texts().includes('Hello from Native Shell\n译：Hello from Native Shell')
+  )
+  await app.press('id:preview-original')
+  await app.waitFor('text:Hello from Native Shell')
   await app.press('保存并重新导出')
   await app.waitUntil(() => app.shows('已重新导出字幕'), { timeout: 8000 })
 }, 20000)

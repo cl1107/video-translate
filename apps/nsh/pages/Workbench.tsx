@@ -1,5 +1,21 @@
-import { Clipboard, List, Scroll, Text, View, signal, windowSize } from 'nsh'
-import { Button, NavPage } from 'nsh/base'
+import {
+  Clipboard,
+  List,
+  Scroll,
+  Text,
+  View,
+  effect,
+  signal,
+  windowSize,
+} from 'nsh'
+import {
+  Button,
+  NavPage,
+  ResizablePanel,
+  ResizablePanelGroup,
+  Sheet,
+  Tooltip,
+} from 'nsh/base'
 import { titleBar } from 'nsh/desktop'
 import {
   BarProgress,
@@ -12,9 +28,12 @@ import {
   OutlineButton,
   PrimaryButton,
   SectionCard,
+  SegmentedButton,
   ServiceSelect,
   ThemeButton,
+  WorkflowButton,
 } from '../components/ui'
+import type { TaskLog } from '../types'
 import { pushReview } from '../nav'
 import { OnboardingPage } from './Onboarding'
 import { SettingsPage } from './Settings'
@@ -32,59 +51,64 @@ import {
   workspace,
 } from '../store'
 
-function Header() {
-  const paddingLeft = () =>
-    windowSize().width < 1150 ? Math.max(titleBar().left, 24) : 24
-  const paddingRight = () => {
-    // The centered max-w-5xl row already clears part of the native controls.
-    const gutter = Math.max(0, (windowSize().width - 1024) / 2)
-    return Math.max(24, titleBar().right + 8 - gutter)
-  }
+const compactTasks = () => windowSize().width < 1000
+const minImportWidth = 480
+const minTaskWidth = 350
+const maxTaskWidth = 760
+const taskWidthRatio = signal(0.38)
+
+function Header(props: { tasksOpen: boolean; openTasks: () => void }) {
+  const compactWorkflow = () => windowSize().width < 900
   const count = () => visibleTasks().length
+  const failed = () => visibleTasks().some(task => task.status === 'failed')
   return (
     <View
       class="h-14 items-center border-b border-border bg-card"
       desktop={{ windowDrag: true }}
     >
       <View
-        class="h-full w-full max-w-5xl flex-row items-center justify-between gap-3 px-6"
-        style={{ paddingLeft: paddingLeft(), paddingRight: paddingRight() }}
+        class="h-full w-full flex-row items-center justify-between gap-3"
+        style={{
+          paddingLeft: Math.max(16, titleBar().left + 12),
+          paddingRight: Math.max(16, titleBar().right + 12),
+        }}
       >
-        <View class="flex-row items-center gap-2">
-          <Logo />
-          <Text class="text-base font-semibold text-foreground">
-            视频翻译助手
-          </Text>
-          <View class="h-5 w-px bg-border" />
-          <NavButton
-            name="captions"
-            label="字幕"
-            selected={state().kind === 'subtitle'}
-            onPress={() => workspace.setKind('subtitle')}
-          />
-          <NavButton
-            name="document"
-            label="文稿"
-            selected={state().kind === 'document'}
-            onPress={() => workspace.setKind('document')}
-          />
-        </View>
-        <View class="flex-row items-center gap-2">
-          <View class="flex-row gap-1 rounded-lg border border-border bg-background p-1">
-            <NavButton
-              name="upload"
-              label="添加"
-              selected={state().panel === 'add'}
-              onPress={() => workspace.setPanel('add')}
+        <View class="min-w-0 flex-row items-center gap-3">
+          <View class="flex-row items-center gap-2.5">
+            <Logo />
+            <Text class="text-base font-semibold text-foreground">
+              视频翻译助手
+            </Text>
+          </View>
+          <View class="flex-row items-center gap-0.5">
+            <View class="mx-0.5 h-5 w-px bg-border" />
+            <WorkflowButton
+              name="captions"
+              label="字幕"
+              compact={compactWorkflow()}
+              selected={state().kind === 'subtitle'}
+              onPress={() => workspace.setKind('subtitle')}
             />
-            <NavButton
-              name="tasks"
-              label={count() > 0 ? `任务 ${count()}` : '任务'}
-              selected={state().panel === 'tasks'}
-              onPress={() => workspace.setPanel('tasks')}
+            <WorkflowButton
+              name="document"
+              label="文稿"
+              compact={compactWorkflow()}
+              selected={state().kind === 'document'}
+              onPress={() => workspace.setKind('document')}
             />
           </View>
-          <View class="h-5 w-px bg-border" />
+        </View>
+        <View class="flex-row items-center gap-3">
+          <If when={compactTasks()}>
+            <SegmentedButton
+              name="tasks"
+              label="任务"
+              selected={props.tasksOpen}
+              badge={count() > 0 ? String(count()) : undefined}
+              danger={failed()}
+              onPress={props.openTasks}
+            />
+          </If>
           <ThemeButton />
           <NavButton
             name="settings"
@@ -169,7 +193,7 @@ function AddPanel() {
             <ProcessingRow />
           </If>
           <View
-            class={`items-center gap-3 rounded-xl border border-dashed px-5 py-6 ${dragging() ? 'border-ring bg-muted' : 'border-input bg-card'}`}
+            class={`items-center gap-2 rounded-xl border border-dashed px-5 py-4 ${dragging() ? 'border-ring bg-muted' : 'border-input bg-card'}`}
             onFileDragEnter={() => dragging.set(true)}
             onFileDragLeave={() => dragging.set(false)}
             onFileDrop={event => {
@@ -177,8 +201,8 @@ function AddPanel() {
               void workspace.addPaths(pathsFromUris(event.uris))
             }}
           >
-            <View class="size-12 items-center justify-center rounded-lg bg-muted">
-              <Icon name="upload" size={24} />
+            <View class="size-10 items-center justify-center rounded-lg bg-muted">
+              <Icon name="upload" size={20} />
             </View>
             <Text class="text-base font-semibold text-foreground">
               {dragging()
@@ -195,12 +219,23 @@ function AddPanel() {
               onPress={() => void pickAndAdd('video')}
             />
           </View>
-          <View class="flex-row items-center gap-3">
-            <View class="h-px flex-1 bg-border" />
-            <Text class="text-xs text-muted-foreground">或使用在线链接</Text>
-            <View class="h-px flex-1 bg-border" />
-          </View>
-          <SectionCard class="gap-3">
+          <If when={!documentKind()}>
+            <SectionCard class="flex-row items-center gap-3">
+              <View class="min-w-0 flex-1 gap-1">
+                <Text class="text-sm font-semibold text-foreground">
+                  已有字幕文件
+                </Text>
+                <Text class="text-xs text-muted-foreground">
+                  批量导入 SRT / VTT，按上方模式处理，可在校对工作台关联视频
+                </Text>
+              </View>
+              <OutlineButton
+                label="导入字幕"
+                onPress={() => void pickAndAdd('subtitles')}
+              />
+            </SectionCard>
+          </If>
+          <SectionCard class="gap-3 p-4">
             <View class="flex-row items-start gap-2">
               <Icon name="link" size={16} />
               <View class="min-w-0 flex-1 gap-1">
@@ -212,18 +247,16 @@ function AddPanel() {
                 </Text>
               </View>
             </View>
-            <Field
-              multiline
-              accessibilityLabel="本地文件、字幕或视频链接"
-              value={state().path_draft}
-              placeholder="本地文件、字幕或视频链接"
-              onChange={value => workspace.setPathDraft(value)}
-            />
-            <View class="flex-row items-center justify-between">
-              <OutlineButton
-                label="导入字幕"
-                onPress={() => void pickAndAdd('subtitles')}
-              />
+            <View class="flex-row items-end gap-3">
+              <View class="min-w-0 flex-1">
+                <Field
+                  multiline
+                  accessibilityLabel="本地文件、字幕或视频链接"
+                  value={state().path_draft}
+                  placeholder="本地文件、字幕或视频链接"
+                  onChange={value => workspace.setPathDraft(value)}
+                />
+              </View>
               <PrimaryButton
                 label="开始"
                 disabled={!state().path_draft.trim()}
@@ -248,23 +281,30 @@ async function copyTaskText(text: string) {
   }
 }
 
-function formatTaskLogs(
-  logs: Array<{ level: string; message: string; details?: string | null }>
-) {
-  return logs
-    .slice()
-    .reverse()
-    .slice(0, 40)
-    .map(log =>
-      log.details
-        ? `[${log.level}] ${log.message}\n${log.details}`
-        : `[${log.level}] ${log.message}`
-    )
-    .join('\n')
+function formatLogTimestamp(timestamp: string) {
+  const date = new Date(timestamp)
+  if (Number.isNaN(date.getTime())) return timestamp
+
+  const pad = (value: number) => String(value).padStart(2, '0')
+  const day = [
+    String(date.getFullYear()).padStart(4, '0'),
+    pad(date.getMonth() + 1),
+    pad(date.getDate()),
+  ]
+  const time = [date.getHours(), date.getMinutes(), date.getSeconds()].map(pad)
+  return `${day.join('-')} ${time.join(':')}`
 }
 
-function SelectedBody() {
-  const logs = signal(false)
+function formatTaskLogs(logs: TaskLog[]) {
+  return logs
+    .map(log => {
+      const line = `${formatLogTimestamp(log.timestamp)} [${log.level}] ${log.message}`
+      return log.details ? `${line}\n${log.details}` : line
+    })
+    .join('\n\n')
+}
+
+function SelectedBody(props: { showLogs: boolean; close?: () => void }) {
   const task = () => selectedTask()
   const running = () => !!task() && isRunning(task()!.status)
   const paused = () => {
@@ -277,7 +317,8 @@ function SelectedBody() {
   }
   const burnedVideo = () => task()?.output_artifacts?.burned_video ?? ''
   const outputDir = () => task()?.output_artifacts?.output_directory ?? ''
-  const logText = () => formatTaskLogs(task()?.logs ?? [])
+  const taskLogs = () => task()?.logs ?? []
+  const recentLogText = () => formatTaskLogs(taskLogs().slice(-40))
   return (
     <View class="gap-3">
       <If when={task()?.error_message}>
@@ -360,7 +401,10 @@ function SelectedBody() {
           label="校对工作台"
           onPress={() => {
             const id = task()?.id
-            if (id) pushReview(id)
+            if (id) {
+              props.close?.()
+              pushReview(id)
+            }
           }}
         />
         <If when={burnedVideo()}>
@@ -382,50 +426,33 @@ function SelectedBody() {
             }
           />
         </If>
-        <OutlineButton
-          label={logs() ? '收起日志' : '查看日志'}
-          onPress={() => logs.update(open => !open)}
-        />
-        <OutlineButton
-          label="删除"
-          onPress={() => {
-            const id = task()?.id
-            if (id) workspace.deleteTask(id)
-          }}
-        />
       </View>
       <If when={outputDir()}>
         <View class="flex-row flex-wrap items-center justify-between gap-2">
           <Text class="min-w-0 flex-1 text-xs text-muted-foreground">
             产物目录 {outputDir()}
           </Text>
-          <OutlineButton
-            label="打开目录"
-            onPress={() => {
-              const dir = outputDir()
-              if (dir) workspace.openPath(dir)
-            }}
-          />
         </View>
       </If>
-      <If when={logs()}>
+      <If when={props.showLogs}>
         <View class="gap-2">
           <View class="flex-row items-center justify-between gap-2">
             <Text class="text-xs font-medium text-muted-foreground">
-              任务日志（最近 {Math.min(task()?.logs.length ?? 0, 40)} 条）
+              任务日志（显示 {Math.min(taskLogs().length, 40)} /{' '}
+              {taskLogs().length} 条）
             </Text>
             <OutlineButton
               label="复制日志"
-              disabled={!logText()}
+              disabled={!taskLogs().length}
               onPress={() => {
-                const text = logText()
+                const text = formatTaskLogs(taskLogs())
                 if (text) void copyTaskText(text)
               }}
             />
           </View>
           <View class="rounded-md border border-border bg-muted p-3">
             <Text class="text-xs text-muted-foreground">
-              {logText() || '暂无日志'}
+              {recentLogText() || '暂无日志'}
             </Text>
           </View>
         </View>
@@ -434,24 +461,57 @@ function SelectedBody() {
   )
 }
 
-function TasksPanel() {
+function TaskAction(props: {
+  icon: string
+  label: string
+  taskName: string
+  destructive?: boolean
+  disabled?: boolean
+  onPress: () => void
+}) {
+  return (
+    <Button
+      class={`size-8 shrink-0 items-center justify-center rounded-md focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-40 ${props.destructive ? 'hover:bg-destructive/10' : 'hover:bg-muted'}`}
+      accessibilityLabel={`${props.label} ${props.taskName}`}
+      tooltip={
+        <Tooltip
+          delay={350}
+          class="rounded-md border border-border bg-popover px-2 py-1"
+        >
+          <Text class="text-xs text-popover-foreground">{props.label}</Text>
+        </Tooltip>
+      }
+      disabled={props.disabled}
+      onPress={props.onPress}
+    >
+      <Icon
+        name={props.icon}
+        class={props.destructive ? 'tint-destructive' : 'tint-muted-foreground'}
+      />
+    </Button>
+  )
+}
+
+function TasksPanel(props: { close?: () => void }) {
+  const logTaskId = signal<string | null>(null)
   const empty = () => visibleTasks().length === 0
   return (
-    <View class="flex-1 items-center px-6 py-6">
-      <View class="w-full max-w-[976px] flex-1 gap-4">
+    <View class="flex-1 px-4 py-6">
+      <View class="min-w-0 flex-1 gap-4">
         <View class="flex-row items-center justify-between">
           <Text class="text-lg font-semibold text-foreground">
             {state().kind === 'document' ? '文稿任务' : '字幕任务'}
           </Text>
           <View class="flex-row gap-2">
-            <OutlineButton
-              label="导入字幕"
-              onPress={() => void pickAndAdd('subtitles')}
-            />
-            <OutlineButton
-              label="清理已结束"
-              onPress={() => workspace.deleteFinished()}
-            />
+            <If when={!empty()}>
+              <OutlineButton
+                label="清理已结束"
+                onPress={() => workspace.deleteFinished()}
+              />
+            </If>
+            <If when={props.close}>
+              <OutlineButton label="关闭" onPress={() => props.close?.()} />
+            </If>
           </View>
         </View>
         <If when={empty()}>
@@ -461,12 +521,8 @@ function TasksPanel() {
               {state().kind === 'document' ? '暂无文稿任务' : '暂无字幕任务'}
             </Text>
             <Text class="text-sm text-muted-foreground">
-              添加本地视频或在线链接，开始第一个任务
+              从左侧添加素材，开始第一个任务
             </Text>
-            <PrimaryButton
-              label="添加文件或链接"
-              onPress={() => workspace.setPanel('add')}
-            />
           </SectionCard>
         </If>
         <List
@@ -478,7 +534,9 @@ function TasksPanel() {
         >
           {task => {
             const selected = () => state().selected_id === task().id
+            const showLogs = () => selected() && logTaskId() === task().id
             const running = () => isRunning(task().status)
+            const outputDir = () => task().output_artifacts?.output_directory
             const statusColor = () =>
               task().status === 'failed'
                 ? 'text-destructive'
@@ -487,48 +545,91 @@ function TasksPanel() {
                   : 'text-muted-foreground'
             return (
               <View class="gap-2">
-                <Button
-                  selected={selected()}
-                  onPress={() => workspace.selectTask(task().id)}
-                  class="w-full gap-2 rounded-lg border border-border bg-card px-4 py-3 hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring selected:border-ring"
+                <View
+                  class={`flex-row items-center gap-1 rounded-lg border bg-card pr-2 ${selected() ? 'border-ring' : 'border-border'}`}
                 >
-                  <View class="flex-row items-center gap-3">
-                    <Icon
-                      name={state().kind === 'document' ? 'document' : 'video'}
-                      class="tint-muted-foreground"
-                    />
-                    <View class="min-w-0 flex-1 gap-1">
-                      <Text
-                        class="text-sm font-medium text-foreground"
-                        style={{
-                          numberOfLines: 1,
-                          textOverflow: 'ellipsis-middle',
-                        }}
-                      >
-                        {task().video_file.name}
-                      </Text>
-                      <Text
-                        class="text-xs text-muted-foreground"
-                        style={{ fontVariant: 'tabular-nums' }}
-                      >
-                        {formatStamp(task().created_at)} ·{' '}
-                        {task().segments.length} 段 · {task().source_language} →{' '}
-                        {task().target_language}
-                      </Text>
+                  <Button
+                    selected={selected()}
+                    onPress={() => {
+                      logTaskId.set(null)
+                      workspace.selectTask(task().id)
+                    }}
+                    class="min-w-0 flex-1 gap-2 rounded-md px-3 py-3 hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+                  >
+                    <View class="flex-row items-center gap-3">
+                      <Icon
+                        name={
+                          state().kind === 'document' ? 'document' : 'video'
+                        }
+                        class="tint-muted-foreground"
+                      />
+                      <View class="min-w-0 flex-1 gap-1">
+                        <View class="flex-row items-center gap-2">
+                          <Text
+                            class="min-w-0 shrink text-sm font-medium text-foreground"
+                            style={{
+                              numberOfLines: 1,
+                              textOverflow: 'ellipsis-middle',
+                            }}
+                          >
+                            {task().video_file.name}
+                          </Text>
+                          <Text
+                            class={`shrink-0 text-xs font-medium ${statusColor()}`}
+                          >
+                            {statusLabel[task().status] ?? task().status}
+                          </Text>
+                        </View>
+                        <Text
+                          class="text-xs text-muted-foreground"
+                          style={{ fontVariant: 'tabular-nums' }}
+                        >
+                          {formatStamp(task().created_at)} ·{' '}
+                          {task().segments.length} 段 · {task().source_language}{' '}
+                          → {task().target_language}
+                        </Text>
+                      </View>
                     </View>
-                    <Text
-                      class={`shrink-0 text-xs font-medium ${statusColor()}`}
-                    >
-                      {statusLabel[task().status] ?? task().status}
-                    </Text>
+                    <If when={running()}>
+                      <BarProgress value={task().progress} />
+                    </If>
+                  </Button>
+                  <View class="shrink-0 flex-row items-center gap-1">
+                    <TaskAction
+                      icon="folder"
+                      label="打开产物目录"
+                      taskName={task().video_file.name}
+                      disabled={!outputDir()}
+                      onPress={() => {
+                        const path = outputDir()
+                        if (path) workspace.openPath(path)
+                      }}
+                    />
+                    <TaskAction
+                      icon="logs"
+                      label={showLogs() ? '收起日志' : '查看日志'}
+                      taskName={task().video_file.name}
+                      onPress={() => {
+                        const id = task().id
+                        logTaskId.set(showLogs() ? null : id)
+                        if (!selected()) workspace.selectTask(id)
+                      }}
+                    />
+                    <TaskAction
+                      icon="trash"
+                      label="删除任务"
+                      taskName={task().video_file.name}
+                      destructive
+                      onPress={() => {
+                        if (logTaskId() === task().id) logTaskId.set(null)
+                        workspace.deleteTask(task().id)
+                      }}
+                    />
                   </View>
-                  <If when={running()}>
-                    <BarProgress value={task().progress} />
-                  </If>
-                </Button>
+                </View>
                 <If when={selected()}>
                   <SectionCard class="gap-3 p-4">
-                    <SelectedBody />
+                    <SelectedBody showLogs={showLogs()} close={props.close} />
                   </SectionCard>
                 </If>
               </View>
@@ -541,12 +642,19 @@ function TasksPanel() {
 }
 
 export function Workbench() {
+  const tasksOpen = signal(false)
+  effect(() => {
+    if (!compactTasks() || state().panel === 'settings') tasksOpen.set(false)
+  })
   return (
     <NavPage
       title="视频翻译助手"
       header={
         <If when={!state().onboarding_open && state().panel !== 'settings'}>
-          <Header />
+          <Header
+            tasksOpen={tasksOpen()}
+            openTasks={() => tasksOpen.set(true)}
+          />
         </If>
       }
     >
@@ -556,10 +664,39 @@ export function Workbench() {
           <OnboardingPage />
         </If>
         <If when={!state().onboarding_open && state().panel === 'add'}>
-          <AddPanel />
-        </If>
-        <If when={!state().onboarding_open && state().panel === 'tasks'}>
-          <TasksPanel />
+          <ResizablePanelGroup
+            class="min-h-0 flex-1"
+            handleClass="bg-border group-hover:bg-ring group-active:bg-ring"
+            handleThumbClass="h-5 w-[3px] rounded-full bg-muted-foreground opacity-0 group-hover:opacity-60 group-active:opacity-80"
+            handleAccessibilityLabel="调整任务栏宽度"
+          >
+            <ResizablePanel minSize={minImportWidth} class="min-w-0">
+              <AddPanel />
+            </ResizablePanel>
+            <ResizablePanel
+              visible={!compactTasks()}
+              minSize={minTaskWidth}
+              maxSize={maxTaskWidth}
+              size={windowSize().width * taskWidthRatio()}
+              onResize={event =>
+                taskWidthRatio.set(event.size / windowSize().width)
+              }
+              class="min-w-0 bg-background"
+            >
+              <TasksPanel />
+            </ResizablePanel>
+          </ResizablePanelGroup>
+          <Sheet
+            side="right"
+            open={compactTasks() && tasksOpen()}
+            onOpenChange={event => tasksOpen.set(event.open)}
+            accessibilityLabel="任务"
+            popupClass="border-l border-border bg-background"
+            popupStyle={{ width: Math.min(windowSize().width, 460) }}
+            backdropClass="bg-foreground/20"
+          >
+            <TasksPanel close={() => tasksOpen.set(false)} />
+          </Sheet>
         </If>
         <If when={!state().onboarding_open && state().panel === 'settings'}>
           <SettingsPage />

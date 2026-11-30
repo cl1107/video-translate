@@ -29,7 +29,13 @@ impl Ffmpeg {
             .ok_or_else(|| "未找到 ffmpeg".to_string())?;
         let sibling_probe = ffmpeg
             .parent()
-            .map(|dir| dir.join(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" }))
+            .map(|dir| {
+                dir.join(if cfg!(windows) {
+                    "ffprobe.exe"
+                } else {
+                    "ffprobe"
+                })
+            })
             .filter(|path| path.is_file());
         let ffprobe = sibling_probe
             .or_else(|| resolve_command("ffprobe"))
@@ -51,7 +57,7 @@ impl Ffmpeg {
             &self.ffprobe,
             &[
                 "-v",
-                "quiet",
+                "error",
                 "-print_format",
                 "json",
                 "-show_format",
@@ -61,7 +67,7 @@ impl Ffmpeg {
             cancelled,
         )?;
         if code != 0 {
-            return Err(format!("ffprobe 失败: {stderr}"));
+            return Err(format!("ffprobe 失败 (exit {code}): {stderr}"));
         }
         let json: Value = serde_json::from_str(&stdout)
             .map_err(|err| format!("解析 ffprobe JSON 失败: {err}"))?;
@@ -137,7 +143,7 @@ impl Ffmpeg {
             if stderr.contains("does not contain any stream") || stderr.contains("Stream map") {
                 return Err("源文件没有音轨，无法识别。请改用导入字幕。".into());
             }
-            return Err(format!("提取音频失败: {stderr}"));
+            return Err(format!("提取音频失败 (exit {code}): {stderr}"));
         }
         let meta = fs::metadata(output).map_err(|err| err.to_string())?;
         if meta.len() == 0 {
@@ -244,7 +250,7 @@ impl Ffmpeg {
                     self.ffmpeg.display()
                 ));
             }
-            return Err(format!("烧录字幕失败: {stderr}"));
+            return Err(format!("烧录字幕失败 (exit {code}): {stderr}"));
         }
         Ok(output.to_path_buf())
     }
@@ -288,7 +294,10 @@ mod tests {
     #[test]
     fn escape_filter_path_handles_spaces_colons_quotes_and_brackets() {
         let escaped = escape_filter_path(Path::new("/Users/cl/Movies/AI 视频/a:b'c[1].srt"));
-        assert_eq!(escaped, "/Users/cl/Movies/AI 视频/a\\:b'\\\\\\''c\\[1\\].srt");
+        assert_eq!(
+            escaped,
+            "/Users/cl/Movies/AI 视频/a\\:b'\\\\\\''c\\[1\\].srt"
+        );
     }
 
     #[test]

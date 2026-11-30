@@ -7,13 +7,15 @@ use std::{
 use super::{
     asr::{Transcriber, select_transcriber},
     checkpoint::{self, PipelineCheckpoint},
+    db::append_log,
     download::{download_url_with_cancel, looks_like_url},
     ffmpeg::Ffmpeg,
     llm::{
-        Completer, MockCompleter, OpenAiCompleter, document_system, polish_system, translate_system,
+        Completer, MockCompleter, OpenAiCompleter, document_system, polish_system,
+        polish_translation_system, translate_system,
     },
     model::{
-        ModelThinking, Segment, SubtitleBurnMode, SubtitleProcessingMode, TaskKind, TaskLog,
+        ModelThinking, Segment, SubtitleBurnMode, SubtitleProcessingMode, TaskKind,
         TaskOutputArtifacts, TaskStatus, TranslationStatus, TranslationTask, VideoFile, new_id,
         now,
     },
@@ -62,13 +64,12 @@ impl Default for AbortFlag {
 }
 
 fn log_task(task: &mut TranslationTask, level: &str, message: &str) {
-    task.logs.push(TaskLog {
-        id: new_id(),
-        timestamp: now(),
-        level: level.into(),
-        message: message.into(),
-        details: None,
-    });
+    task.logs.push(append_log(level, message, None));
+    task.updated_at = now();
+}
+
+fn log_details(task: &mut TranslationTask, level: &str, message: &str, details: String) {
+    task.logs.push(append_log(level, message, Some(details)));
     task.updated_at = now();
 }
 
@@ -84,6 +85,12 @@ fn check_abort(flag: &AbortFlag) -> Result<(), String> {
     } else {
         Ok(())
     }
+}
+
+pub fn is_subtitle_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("srt") || ext.eq_ignore_ascii_case("vtt"))
 }
 
 pub fn create_task_from_input(
@@ -119,6 +126,7 @@ pub fn create_task_from_input(
         .unwrap_or("未命名")
         .to_string();
     let size = Path::new(&path).metadata().map(|m| m.len()).unwrap_or(0);
+    let burn = burn && (source_url.is_some() || !is_subtitle_file(Path::new(&path)));
     let video = VideoFile {
         id: new_id(),
         name: name.clone(),
@@ -372,13 +380,44 @@ pub fn run_task(
     abort: &AbortFlag,
     hooks: &mut PipelineHooks,
 ) -> TranslationTask {
+    let started = std::time::Instant::now();
+    let options = &task.options;
+    let context = format!(
+        "任务 ID：{}\n来源：{}\n类型：{:?} / {:?} · {} → {}\n识别引擎：{} · 烧录：{}\nFFmpeg：{}",
+        task.id,
+        if task.source_url.is_some() {
+            "在线链接"
+        } else {
+            &task.video_file.path
+        },
+        task.kind,
+        options.subtitle_processing_mode,
+        task.source_language,
+        task.target_language,
+        options.asr_engine,
+        options.burn_subtitles,
+        runtime
+            .ffmpeg
+            .as_ref()
+            .map_or_else(|| "未找到".into(), |tool| tool.ffmpeg.display().to_string()),
+    );
+    log_details(&mut task, "info", "开始处理", context);
+    hooks.emit(&task);
     let result = run_inner(&mut task, runtime, abort, hooks);
     match result {
         Ok(()) => {
             if task.status != TaskStatus::Cancelled && task.status != TaskStatus::Paused {
                 set_status(&mut task, TaskStatus::Completed, 100.0);
                 task.completed_at = Some(now());
-                log_task(&mut task, "success", "任务完成");
+                let details = format!(
+                    "耗时 {:.2} 秒 · {} 段\n输出目录：{}",
+                    started.elapsed().as_secs_f64(),
+                    task.segments.len(),
+                    task.output_artifacts
+                        .as_ref()
+                        .map_or("无", |a| a.output_directory.as_str()),
+                );
+                log_details(&mut task, "success", "任务完成", details);
             }
         }
         Err(err) => {
@@ -388,9 +427,15 @@ pub fn run_task(
                 task.error_message = Some(err.clone());
                 log_task(&mut task, "warn", &err);
             } else {
+                let details = format!(
+                    "阶段：{:?} · 进度 {:.0}% · 耗时 {:.2} 秒\n{err}",
+                    task.status,
+                    progress,
+                    started.elapsed().as_secs_f64(),
+                );
                 set_status(&mut task, TaskStatus::Failed, progress);
-                task.error_message = Some(err.clone());
-                log_task(&mut task, "error", &err);
+                task.error_message = Some(err);
+                log_details(&mut task, "error", "任务失败", details);
             }
         }
     }
@@ -437,15 +482,22 @@ fn run_inner(
         if let Some(sub) = downloaded.subtitle_path {
             task.platform_subtitle_path = Some(sub.to_string_lossy().into_owned());
         }
+        let details = format!(
+            "媒体：{}\n平台字幕：{} ({})",
+            task.video_file.path,
+            task.platform_subtitle_path.as_deref().unwrap_or("无"),
+            task.platform_subtitle_language.as_deref().unwrap_or("未知"),
+        );
+        log_details(task, "info", "下载完成", details);
         hooks.emit(task);
     }
 
     let path = PathBuf::from(&task.video_file.path);
-    let ext = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let subtitle_only = is_subtitle_file(&path);
+    if subtitle_only && task.options.burn_subtitles {
+        task.options.burn_subtitles = false;
+        log_task(task, "info", "独立字幕文件，跳过硬字幕烧录");
+    }
     let mut cp = checkpoint::load(&task.id);
     let (size, mtime) = checkpoint::file_mtime_size(&task.video_file.path);
     let asr_fp =
@@ -456,10 +508,14 @@ fn run_inner(
     {
         log_task(task, "info", "复用已完成的识别结果，跳过 ASR");
         hooks.emit(task);
-    } else if matches!(ext.as_str(), "srt" | "vtt") {
+    } else if subtitle_only {
         log_task(task, "info", "导入字幕文件");
         let content = fs::read_to_string(&path).map_err(|err| err.to_string())?;
-        let cues = parse_subtitle(&content, Some(&ext));
+        let ext = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .map(str::to_ascii_lowercase);
+        let cues = parse_subtitle(&content, ext.as_deref());
         if cues.is_empty() {
             return Err("字幕文件没有有效条目".into());
         }
@@ -493,13 +549,23 @@ fn run_inner(
             return Err("源文件没有音轨，无法识别。请改用导入字幕。".into());
         }
         task.video_file.duration = info.duration;
-        task.video_file.format = info.format;
+        task.video_file.format = info.format.clone();
         let audio = work_dir(&task.id).join("audio.wav");
         fs::create_dir_all(audio.parent().unwrap()).map_err(|err| err.to_string())?;
         let audio_fingerprint = audio.with_extension("source");
-        if !audio.is_file()
-            || fs::read_to_string(&audio_fingerprint).ok().as_deref() != Some(&asr_fp)
-        {
+        let cached_audio = audio.is_file()
+            && fs::read_to_string(&audio_fingerprint).ok().as_deref() == Some(&asr_fp);
+        let details = format!(
+            "格式：{} · 时长 {:.2} 秒 · {}×{}\n音频：{} · 缓存：{}",
+            info.format,
+            info.duration,
+            info.width,
+            info.height,
+            audio.display(),
+            cached_audio,
+        );
+        log_details(task, "info", "媒体探测完成", details);
+        if !cached_audio {
             ffmpeg.extract_audio_with_cancel(&path, &audio, &|| abort.is_cancelled())?;
             fs::write(&audio_fingerprint, &asr_fp).map_err(|error| error.to_string())?;
         }
@@ -521,9 +587,16 @@ fn run_inner(
         return Err("没有识别到任何字幕段".into());
     }
 
+    let details = format!(
+        "{} 段 · 识别语言：{}",
+        task.segments.len(),
+        task.detected_language.as_deref().unwrap_or("未知"),
+    );
+    log_details(task, "info", "原文就绪", details);
+
     let extract_only = task.kind == TaskKind::Subtitle
         && task.options.subtitle_processing_mode == SubtitleProcessingMode::Extract;
-    let source_content_fp = segment_content_fingerprint(task, false)?;
+    let source_content_fp = segment_content_fingerprint(task, Segment::asr_text)?;
     let polish_fp = model_fingerprint(
         task.options.polish_thinking,
         &[
@@ -532,10 +605,10 @@ fn run_inner(
             &task.options.llm_base_url,
             &task.options.polish_model,
             &task.options.translate_model,
-            if task.options.polish_transcript {
-                "polish"
-            } else {
-                "raw"
+            match (task.kind, task.options.polish_transcript) {
+                (TaskKind::Subtitle, true) => polish_system(),
+                (TaskKind::Document, true) => "polish",
+                (_, false) => "raw",
             },
         ],
     );
@@ -582,10 +655,20 @@ fn run_inner(
             cp.document_parts.clear();
             cp.document_parts_fingerprint = Some(polish_fp.clone());
         }
-        for input in inputs.iter().skip(cp.document_parts.len()) {
+        let details = format!(
+            "模型：{} · 已缓存 {}/{} 部分",
+            task.options.polish_model,
+            cp.document_parts.len(),
+            inputs.len()
+        );
+        log_details(task, "info", "文稿模型请求", details);
+        hooks.emit(task);
+        for (index, input) in inputs.iter().enumerate().skip(cp.document_parts.len()) {
             check_abort(abort)?;
             cp.document_parts
-                .push(complete_document_part(runtime, task, input)?);
+                .push(complete_document_part(runtime, task, input).map_err(|err| {
+                    format!("整理文稿第 {}/{} 部分失败：{err}", index + 1, inputs.len())
+                })?);
             checkpoint::save(&task.id, &cp)?;
         }
         let mut markdown = cp.document_parts.join("\n\n");
@@ -620,16 +703,24 @@ fn run_inner(
                 log_task(task, "info", "复用已完成的润色");
             } else if let Some(completer) = runtime.completer.as_ref() {
                 set_status(task, TaskStatus::Polishing, 55.0);
-                log_task(task, "info", "润色原文");
+                let details = format!(
+                    "模型：{} · {} 段",
+                    task.options.polish_model,
+                    task.segments.len()
+                );
+                log_details(task, "info", "润色原文", details);
                 hooks.emit(task);
                 check_abort(abort)?;
-                for segment in &mut task.segments {
+                let total = task.segments.len();
+                for (index, segment) in task.segments.iter_mut().enumerate() {
                     check_abort(abort)?;
-                    let polished = completer.complete_with_model(
-                        &task.options.polish_model,
-                        polish_system(),
-                        segment.asr_text(),
-                    )?;
+                    let polished = completer
+                        .complete_with_model(
+                            &task.options.polish_model,
+                            polish_system(),
+                            segment.asr_text(),
+                        )
+                        .map_err(|err| format!("润色第 {}/{total} 段失败：{err}", index + 1))?;
                     if !polished.trim().is_empty() {
                         segment.polished_text = Some(polished);
                     }
@@ -639,7 +730,7 @@ fn run_inner(
                 checkpoint::save(&task.id, &cp)?;
             }
         }
-        let translation_content_fp = segment_content_fingerprint(task, true)?;
+        let translation_content_fp = segment_content_fingerprint(task, Segment::translate_input)?;
         let translation_fp = model_fingerprint(
             task.options.translate_thinking,
             &[
@@ -666,15 +757,21 @@ fn run_inner(
                 "翻译需要模型服务。请在设置中填写 Endpoint，或改用「仅提取原文」，或开启模拟翻译。",
             )?;
             set_status(task, TaskStatus::Translating, 75.0);
-            log_task(task, "info", "翻译字幕");
-            hooks.emit(task);
+            cp.translation_polish = Default::default();
             let system = translate_system(&task.target_language, &task.options.glossary);
             let skip = if checkpoint::matches(&cp.translation_fingerprint, &translation_fp) {
                 cp.translation_completed_count
             } else {
                 0
             };
-            for index in 0..task.segments.len() {
+            let total = task.segments.len();
+            let details = format!(
+                "模型：{} · {} 段 · 检查点：{}",
+                task.options.translate_model, total, skip
+            );
+            log_details(task, "info", "翻译字幕", details);
+            hooks.emit(task);
+            for index in 0..total {
                 let segment = &mut task.segments[index];
                 if index < skip
                     && segment
@@ -687,7 +784,9 @@ fn run_inner(
                 check_abort(abort)?;
                 let input = segment.translate_input().to_string();
                 let user = super::llm::translate_user(&input, &task.options.glossary);
-                let translated = completer.complete(&system, &user)?;
+                let translated = completer
+                    .complete(&system, &user)
+                    .map_err(|err| format!("翻译第 {}/{total} 段失败：{err}", index + 1))?;
                 if translated.trim().is_empty() {
                     segment.translated_text = Some(input);
                     segment.translation_status = Some(TranslationStatus::Fallback);
@@ -703,6 +802,7 @@ fn run_inner(
             cp.translation_complete = true;
             checkpoint::save(&task.id, &cp)?;
         }
+        polish_translated_subtitles(task, runtime, abort, hooks, &mut cp, &translation_fp)?;
     }
 
     check_abort(abort)?;
@@ -744,8 +844,7 @@ fn run_inner(
         }
         .ok_or("没有可烧录的字幕文件")?;
         set_status(task, TaskStatus::BurningSubtitles, 95.0);
-        log_task(task, "info", "烧录硬字幕");
-        hooks.emit(task);
+
         let output_dir = PathBuf::from(
             &task
                 .output_artifacts
@@ -760,6 +859,12 @@ fn run_inner(
                 .and_then(|s| s.to_str())
                 .unwrap_or("video")
         )));
+        let details = format!(
+            "模式：{burn_mode:?}\n字幕：{sub}\n输出：{}",
+            burned.display()
+        );
+        log_details(task, "info", "烧录硬字幕", details);
+        hooks.emit(task);
         check_abort(abort)?;
         let path = ffmpeg.burn_subtitles_with_cancel(
             Path::new(&task.video_file.path),
@@ -775,6 +880,97 @@ fn run_inner(
     Ok(())
 }
 
+fn polish_translated_subtitles(
+    task: &mut TranslationTask,
+    runtime: &Runtime,
+    abort: &AbortFlag,
+    hooks: &mut PipelineHooks,
+    cp: &mut PipelineCheckpoint,
+    translation_fp: &str,
+) -> Result<(), String> {
+    let system = polish_translation_system(&task.target_language, &task.options.glossary);
+    let fingerprint = |task: &TranslationTask| {
+        let content = segment_content_fingerprint(task, |segment| {
+            segment.translated_text.as_deref().unwrap_or("")
+        })?;
+        Ok::<_, String>(checkpoint::fingerprint(&[
+            translation_fp,
+            &system,
+            &content,
+        ]))
+    };
+    let input = fingerprint(task)?;
+    if cp.translation_polish.output.as_deref() == Some(&input)
+        && cp.translation_polish.segments.len() == task.segments.len()
+    {
+        log_task(task, "info", "复用已润色的译文");
+        return Ok(());
+    }
+    if cp.translation_polish.input != input
+        || cp.translation_polish.segments.len() > task.segments.len()
+    {
+        cp.translation_polish = checkpoint::TranslationPolishCheckpoint {
+            input,
+            ..Default::default()
+        };
+    }
+
+    let completer = runtime.completer.as_ref().ok_or("润色译文需要模型服务")?;
+    set_status(task, TaskStatus::PolishingTranslation, 85.0);
+    let total = task.segments.len();
+    log_details(
+        task,
+        "info",
+        "润色译文",
+        format!(
+            "模型：{} · {} 段 · 已处理 {} 段",
+            task.options.polish_model,
+            total,
+            cp.translation_polish.segments.len()
+        ),
+    );
+    hooks.emit(task);
+    for (index, segment) in task
+        .segments
+        .iter()
+        .enumerate()
+        .skip(cp.translation_polish.segments.len())
+    {
+        check_abort(abort)?;
+        let polished = match (
+            segment.translation_status,
+            segment.translated_text.as_deref(),
+        ) {
+            (Some(TranslationStatus::Fallback | TranslationStatus::Reviewed), _) | (_, None) => {
+                None
+            }
+            (_, Some(translated)) => {
+                let result = completer
+                    .complete_with_model(&task.options.polish_model, &system, translated)
+                    .map_err(|err| format!("润色译文第 {}/{total} 段失败：{err}", index + 1))?;
+                (!result.trim().is_empty()).then_some(result)
+            }
+        };
+        cp.translation_polish.segments.push(polished);
+        checkpoint::save(&task.id, cp)?;
+    }
+
+    // Keep the draft translation intact until all polished segments are available.
+    check_abort(abort)?;
+    for (segment, text) in task
+        .segments
+        .iter_mut()
+        .zip(&cp.translation_polish.segments)
+    {
+        if let Some(text) = text {
+            segment.translated_text = Some(text.clone());
+        }
+    }
+    cp.translation_polish.output = Some(fingerprint(task)?);
+    checkpoint::save(&task.id, cp)?;
+    Ok(())
+}
+
 fn model_fingerprint(thinking: ModelThinking, parts: &[&str]) -> String {
     let base = checkpoint::fingerprint(parts);
     if thinking.level == super::model::ThinkingLevel::Default {
@@ -785,24 +981,13 @@ fn model_fingerprint(thinking: ModelThinking, parts: &[&str]) -> String {
 
 fn segment_content_fingerprint(
     task: &TranslationTask,
-    translated_input: bool,
+    text: impl Fn(&Segment) -> &str,
 ) -> Result<String, String> {
     use std::hash::Hasher;
     let content: Vec<_> = task
         .segments
         .iter()
-        .map(|segment| {
-            (
-                &segment.id,
-                segment.start,
-                segment.end,
-                if translated_input {
-                    segment.translate_input()
-                } else {
-                    segment.asr_text()
-                },
-            )
-        })
+        .map(|segment| (&segment.id, segment.start, segment.end, text(segment)))
         .collect();
     let encoded = serde_json::to_vec(&content).map_err(|error| error.to_string())?;
     let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -981,10 +1166,13 @@ mod tests {
             TaskKind::Subtitle,
             &settings,
             SubtitleProcessingMode::Extract,
-            false,
+            true,
             SubtitleBurnMode::Bilingual,
         )
         .unwrap();
+        assert!(!task.options.burn_subtitles);
+        // Simulate retrying an imported task saved before this validation.
+        task.options.burn_subtitles = true;
         let runtime = Runtime {
             transcriber: Box::new(MockTranscriber),
             completer: Some(Box::new(MockCompleter)),
@@ -996,6 +1184,14 @@ mod tests {
         };
         task = run_task(task, &runtime, &abort, &mut hooks);
         assert_eq!(task.status, TaskStatus::Completed);
+        assert!(!task.options.burn_subtitles);
+        assert!(
+            task.output_artifacts
+                .as_ref()
+                .unwrap()
+                .burned_video
+                .is_none()
+        );
         assert_eq!(task.segments.len(), 2);
         let original = task
             .output_artifacts
@@ -1284,7 +1480,7 @@ mod tests {
 
         let (translate_url, translate_server) =
             server("subtitle-model", "translate-key", "none", "字幕译文", 1);
-        let (polish_url, polish_server) = server("style-model", "polish-key", "low", "润色正文", 2);
+        let (polish_url, polish_server) = server("style-model", "polish-key", "low", "润色正文", 3);
         let mut settings = AppSettings {
             llm_base_url: translate_url,
             ..AppSettings::default()
@@ -1337,7 +1533,7 @@ mod tests {
                 assert_eq!(task.segments[0].polished_text.as_deref(), Some("润色正文"));
                 assert_eq!(
                     task.segments[0].translated_text.as_deref(),
-                    Some("字幕译文")
+                    Some("润色正文")
                 );
             } else {
                 let path = task.output_artifacts.unwrap().polished_markdown.unwrap();
@@ -1460,6 +1656,89 @@ mod tests {
             calls.load(Ordering::SeqCst),
             3,
             "resume must not request the first part again"
+        );
+    }
+
+    #[test]
+    fn subtitle_polishing_preserves_source_and_resumes_at_unfinished_translation() {
+        struct OwnedCompleter {
+            calls: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+            abort: std::sync::Arc<AbortFlag>,
+        }
+        impl Completer for OwnedCompleter {
+            fn complete(&self, system: &str, user: &str) -> Result<String, String> {
+                let (stage, output) = if system == polish_system() {
+                    ("原文", format!("{user}."))
+                } else if system.contains("只输出译文") {
+                    ("翻译", format!("译：{user}"))
+                } else {
+                    if user.contains("First") {
+                        self.abort.cancel();
+                    }
+                    ("译文", format!("顺：{user}"))
+                };
+                self.calls.lock().unwrap().push(format!("{stage} {user}"));
+                Ok(output)
+            }
+        }
+        let dir = tempdir().unwrap();
+        let input = dir.path().join("stages.srt");
+        fs::write(
+            &input,
+            "1\n00:00:00,000 --> 00:00:01,000\nFirst\n\n2\n00:00:01,000 --> 00:00:02,000\nSecond\n",
+        )
+        .unwrap();
+        let task = create_task_from_input(
+            input.to_str().unwrap(),
+            TaskKind::Subtitle,
+            &AppSettings::default(),
+            SubtitleProcessingMode::Translate,
+            false,
+            SubtitleBurnMode::Original,
+        )
+        .unwrap();
+        let abort = std::sync::Arc::new(AbortFlag::new());
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let runtime = Runtime {
+            transcriber: Box::new(MockTranscriber),
+            completer: Some(Box::new(OwnedCompleter {
+                calls: calls.clone(),
+                abort: abort.clone(),
+            })),
+            ffmpeg: None,
+        };
+        let mut hooks = PipelineHooks {
+            on_event: Box::new(|_| {}),
+        };
+        let mut task = run_task(task, &runtime, &abort, &mut hooks);
+        assert_eq!(task.status, TaskStatus::Cancelled);
+        assert_eq!(
+            task.segments[0].translated_text.as_deref(),
+            Some("译：First.")
+        );
+        task = run_task(task, &runtime, &AbortFlag::new(), &mut hooks);
+        assert_eq!(
+            task.status,
+            TaskStatus::Completed,
+            "{:?}",
+            task.error_message
+        );
+        assert_eq!(task.segments[0].original_text, "First");
+        let artifacts = task.output_artifacts.as_ref().unwrap();
+        let exported = fs::read_to_string(artifacts.bilingual_subtitle.as_ref().unwrap()).unwrap();
+        assert!(exported.contains("First\n顺：译：First."));
+        let task = run_task(task, &runtime, &AbortFlag::new(), &mut hooks);
+        assert_eq!(task.status, TaskStatus::Completed);
+        assert_eq!(
+            calls.lock().unwrap().as_slice(),
+            [
+                "原文 First",
+                "原文 Second",
+                "翻译 First.",
+                "翻译 Second.",
+                "译文 译：First.",
+                "译文 译：Second."
+            ],
         );
     }
 

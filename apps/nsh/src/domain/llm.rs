@@ -330,7 +330,19 @@ pub fn translate_user(text: &str, glossary: &[GlossaryEntry]) -> String {
 }
 
 pub fn polish_system() -> &'static str {
-    "你是语音识别润色器。纠正明显识别错误，保持原意和语言，不要翻译。只输出润色后的文本。"
+    "轻修当前字幕段的原文。只纠正有把握的识别错字、漏字、断句及标点问题。不确定时保留原文。保留原语言、原意、语气、专名、数字和事实，不改写、不补充、不翻译。原文无明显问题时原样输出。只输出这一段文本。"
+}
+
+pub fn polish_translation_system(target: &str, glossary: &[GlossaryEntry]) -> String {
+    let mut prompt = format!(
+        "你正在润色已翻译成{target}的一段字幕。让译文更自然、简洁、流畅，保留原有含义、语气、事实、专名、数字和约定译法。不要增删信息、改变语言或合并字幕段。只输出润色后的这一段文本，不加解释。"
+    );
+    for entry in glossary {
+        if !entry.target.trim().is_empty() {
+            prompt.push_str(&format!("\n保留术语译法：{}", entry.target));
+        }
+    }
+    prompt
 }
 
 pub fn document_system() -> &'static str {

@@ -1,7 +1,7 @@
 /** 与 Rust serde 快照字段对齐（snake_case）。 */
 
 export type TaskKind = 'subtitle' | 'document'
-export type Panel = 'add' | 'tasks' | 'settings'
+export type Panel = 'add' | 'settings'
 export type ProcessingMode = 'translate' | 'extract'
 export type SubtitleOutputLocation = 'output-subdirectory' | 'source-directory'
 
@@ -12,6 +12,7 @@ export type TaskStatus =
   | 'transcribing'
   | 'polishing'
   | 'translating'
+  | 'polishing_translation'
   | 'generating_subtitles'
   | 'burning_subtitles'
   | 'completed'

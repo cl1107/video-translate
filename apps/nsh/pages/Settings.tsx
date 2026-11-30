@@ -663,7 +663,7 @@ export function SettingsPage() {
                     onChange={checked => patchSettings({ mock_llm: checked })}
                   />
                   <LabeledSwitch
-                    label="识别后润色"
+                    label="轻修原文"
                     checked={settings().polish_transcript}
                     onChange={checked =>
                       patchSettings({ polish_transcript: checked })

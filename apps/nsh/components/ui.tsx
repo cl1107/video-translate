@@ -29,6 +29,9 @@ const iconPaths: Record<string, string> = {
     'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M9 3h6l1 3 3 1 2 5-2 5-3 1-1 3H9l-1-3-3-1-2-5 2-5 3-1z',
   sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1',
   back: 'M12 5l-7 7 7 7M5 12h14',
+  folder: 'M3 5h7l2 3h9v11H3z',
+  logs: 'M5 3h14v18H5zM8 8h8M8 12h8M8 16h5',
+  trash: 'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7',
 }
 
 export function Icon(props: { name: string; size?: number; class?: string }) {
@@ -68,11 +71,13 @@ export function OutlineButton(props: {
   label: string
   onPress: () => void
   disabled?: boolean
+  accessibilityLabel?: string
 }) {
   return (
     <Button
       onPress={props.onPress}
       disabled={props.disabled}
+      accessibilityLabel={props.accessibilityLabel}
       class="h-9 items-center justify-center rounded-md border border-border bg-background px-4 hover:bg-muted active:bg-muted focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
     >
       <Text class="text-sm text-foreground">{props.label}</Text>
@@ -102,6 +107,83 @@ export function GhostButton(props: {
       >
         {props.label}
       </Text>
+    </Button>
+  )
+}
+
+export function WorkflowButton(props: {
+  name: string
+  label: string
+  selected?: boolean
+  compact?: boolean
+  onPress: () => void
+}) {
+  return (
+    <Button
+      onPress={props.onPress}
+      selected={props.selected}
+      accessibilityLabel={props.label}
+      class={`h-8 flex-row items-center gap-1.5 rounded-md px-2.5 hover:bg-muted active:bg-accent focus-visible:outline-2 focus-visible:outline-ring selected:bg-muted ${props.compact ? 'px-2' : ''}`}
+    >
+      <Icon
+        name={props.name}
+        class={props.selected ? undefined : 'tint-muted-foreground'}
+      />
+      <If when={!props.compact}>
+        <Text
+          class={
+            props.selected
+              ? 'text-sm font-medium text-foreground'
+              : 'text-sm text-muted-foreground'
+          }
+        >
+          {props.label}
+        </Text>
+      </If>
+    </Button>
+  )
+}
+
+export function SegmentedButton(props: {
+  name: string
+  label: string
+  selected?: boolean
+  badge?: string
+  danger?: boolean
+  onPress: () => void
+}) {
+  const badgeClass = () =>
+    props.danger
+      ? 'text-xs font-medium text-destructive'
+      : props.selected
+        ? 'text-xs font-medium text-foreground'
+        : 'text-xs font-medium text-muted-foreground'
+  return (
+    <Button
+      onPress={props.onPress}
+      selected={props.selected}
+      class="h-8 flex-row items-center gap-1.5 rounded-md px-2.5 focus-visible:outline-2 focus-visible:outline-ring selected:bg-background"
+    >
+      <Icon
+        name={props.name}
+        class={props.selected ? undefined : 'tint-muted-foreground'}
+      />
+      <Text
+        class={
+          props.selected
+            ? 'text-sm font-medium text-foreground'
+            : 'text-sm text-muted-foreground'
+        }
+      >
+        {props.label}
+      </Text>
+      <If when={!!props.badge}>
+        <View
+          class={`h-5 min-w-5 items-center justify-center rounded-full px-1.5 ${props.selected ? 'bg-muted' : 'bg-background'}`}
+        >
+          <Text class={badgeClass()}>{props.badge ?? ''}</Text>
+        </View>
+      </If>
     </Button>
   )
 }

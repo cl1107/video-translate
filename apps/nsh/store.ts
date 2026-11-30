@@ -79,6 +79,7 @@ export const statusLabel: Record<string, string> = {
   transcribing: '识别中',
   polishing: '润色中',
   translating: '翻译中',
+  polishing_translation: '润色译文',
   generating_subtitles: '生成字幕',
   burning_subtitles: '烧录字幕',
   completed: '已完成',
@@ -118,7 +119,12 @@ export function pathsFromUris(uris: string[]) {
 
 export async function pickAndAdd(kind: string) {
   const paths = await workspace.pickFiles(kind)
-  if (paths.length) await workspace.addPaths(paths)
+  if (!paths.length) return
+  if (kind === 'subtitles') {
+    await workspace.importSubtitles(paths)
+  } else {
+    await workspace.addPaths(paths)
+  }
 }
 
 export function setKind(kind: TaskKind) {

@@ -23,7 +23,8 @@ use crate::domain::{
     paths::{self, settings_path},
     pipeline::{
         AbortFlag, PipelineHooks, Runtime, can_reuse_transcript, create_reused_task,
-        create_task_from_input, regenerate_subtitles, retranslate_segment, run_task,
+        create_task_from_input, is_subtitle_file, regenerate_subtitles, retranslate_segment,
+        run_task,
     },
     settings::{AppSettings, LEGACY_LLM_SERVICE_ID, parse_settings_json},
     system_check::{self, CheckResult},
@@ -32,7 +33,6 @@ use crate::domain::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Panel {
     Add,
-    Tasks,
     Settings,
 }
 
@@ -40,14 +40,12 @@ impl Panel {
     fn as_str(self) -> &'static str {
         match self {
             Self::Add => "add",
-            Self::Tasks => "tasks",
             Self::Settings => "settings",
         }
     }
 
     fn parse(value: &str) -> Self {
         match value {
-            "tasks" => Self::Tasks,
             "settings" => Self::Settings,
             _ => Self::Add,
         }
@@ -98,8 +96,8 @@ impl AppState {
             panel: Panel::Add,
             selected: None,
             path_draft: String::new(),
-            processing: SubtitleProcessingMode::Extract,
-            burn: false,
+            processing: SubtitleProcessingMode::Translate,
+            burn: true,
             message: load_error,
             checks: Vec::new(),
             api_keys: load_api_keys(),
@@ -362,15 +360,25 @@ impl Workspace {
     }
 
     /// 切换字幕 / 文稿工作流。
+    ///
+    /// 选中项若不属于新工作流则清空。
     pub fn set_kind(&self, kind: String) {
         let mut ws = self.state.lock().expect("workspace");
         ws.kind = TaskKind::parse(&kind);
-        ws.panel = Panel::Add;
+        if let Some(id) = ws.selected.clone() {
+            let matches = ws
+                .tasks
+                .iter()
+                .any(|task| task.id == id && task.kind == ws.kind);
+            if !matches {
+                ws.selected = None;
+            }
+        }
         drop(ws);
         self.notify();
     }
 
-    /// 切换添加 / 任务 / 设置面板。
+    /// 切换工作区 / 设置页面。
     pub fn set_panel(&self, panel: String) {
         self.state.lock().expect("workspace").panel = Panel::parse(&panel);
         self.notify();
@@ -488,65 +496,28 @@ impl Workspace {
         self.write_settings(next);
     }
 
-    /// 选中任务。
+    /// 展开或折叠任务详情。
     pub fn select_task(&self, id: String) {
         let mut ws = self.state.lock().expect("workspace");
-        ws.selected = Some(id);
-        ws.panel = Panel::Tasks;
+        ws.selected = (ws.selected.as_deref() != Some(id.as_str())).then_some(id);
         drop(ws);
         self.notify();
     }
 
     /// 从输入创建任务。
     pub async fn submit_input(this: Instance<Self>) {
-        let (input, kind, settings, processing, burn) = this.with(|ws| {
-            let state = ws.state.lock().expect("workspace");
-            (
-                state.path_draft.clone(),
-                state.kind,
-                state.settings.clone(),
-                state.processing,
-                state.burn,
-            )
-        });
-        match create_task_from_input(
-            &input,
-            kind,
-            &settings,
-            processing,
-            burn,
-            SubtitleBurnMode::Bilingual,
-        ) {
-            Ok(task) => {
-                let id = task.id.clone();
-                this.with(|ws| {
-                    let mut state = ws.state.lock().expect("workspace");
-                    state.path_draft.clear();
-                    state.panel = Panel::Tasks;
-                    state.selected = Some(id.clone());
-                    state.message.clear();
-                });
-                this.with(|ws| ws.upsert_task(task));
-                timer(Duration::from_millis(0)).await;
-                Workspace::start_task(this, id).await;
-            }
-            Err(err) => {
-                this.with(|ws| {
-                    ws.set_message_inner(err);
-                    ws.notify();
-                });
-            }
-        }
+        let input = this.with(|ws| ws.state.lock().expect("workspace").path_draft.clone());
+        Workspace::enqueue_inputs(this, vec![input], false, true).await;
     }
 
-    /// 加入本地路径并创建任务。
+    /// 加入本地路径并创建任务，保留输入框草稿。
     pub async fn add_paths(this: Instance<Self>, paths: Vec<String>) {
-        for path in paths {
-            this.with(|ws| {
-                ws.state.lock().expect("workspace").path_draft = path;
-            });
-            Workspace::submit_input(this.clone()).await;
-        }
+        Workspace::enqueue_inputs(this, paths, false, false).await;
+    }
+
+    /// 按当前字幕处理模式批量导入已有字幕，跳过硬字幕烧录。
+    pub async fn import_subtitles(this: Instance<Self>, paths: Vec<String>) {
+        Workspace::enqueue_inputs(this, paths, true, false).await;
     }
 
     /// 系统文件选择器。
@@ -698,13 +669,16 @@ impl Workspace {
 
     /// 删除任务。
     pub fn delete_task(&self, id: String) {
-        self.pause_task(id.clone());
         if let Err(err) = Database::open_default().and_then(|db| db.delete_task(&id)) {
             self.set_message_inner(format!("删除任务失败: {err}"));
             self.notify();
             return;
         }
         self.deleted.lock().expect("deleted").insert(id.clone());
+        self.paused.lock().expect("paused").remove(&id);
+        if let Some(flag) = self.aborts.lock().expect("aborts").get(&id) {
+            flag.cancel();
+        }
         {
             let mut ws = self.state.lock().expect("workspace");
             ws.tasks.retain(|task| task.id != id);
@@ -752,7 +726,6 @@ impl Workspace {
                 this.with(|ws| {
                     let mut state = ws.state.lock().expect("workspace");
                     state.kind = kind;
-                    state.panel = Panel::Tasks;
                     state.selected = Some(id.clone());
                     state.message = if kind == TaskKind::Document {
                         "已复用识别结果创建文稿任务".into()
@@ -1281,6 +1254,72 @@ impl Workspace {
 }
 
 impl Workspace {
+    async fn enqueue_inputs(
+        this: Instance<Self>,
+        inputs: Vec<String>,
+        import_subtitles: bool,
+        from_draft: bool,
+    ) {
+        let ids = this.with(|ws| {
+            let (kind, settings, processing, burn) = {
+                let state = ws.state.lock().expect("workspace");
+                (
+                    if import_subtitles {
+                        TaskKind::Subtitle
+                    } else {
+                        state.kind
+                    },
+                    state.settings.clone(),
+                    state.processing,
+                    state.burn && !import_subtitles,
+                )
+            };
+            let mut ids = Vec::new();
+            let mut errors = Vec::new();
+            for input in inputs {
+                if import_subtitles && !is_subtitle_file(Path::new(&input)) {
+                    errors.push(format!("仅支持 SRT / VTT 字幕：{input}"));
+                    continue;
+                }
+                match create_task_from_input(
+                    &input,
+                    kind,
+                    &settings,
+                    processing,
+                    burn,
+                    SubtitleBurnMode::Bilingual,
+                ) {
+                    Ok(task) => {
+                        let id = task.id.clone();
+                        ws.upsert_task(task);
+                        if ws.task_by_id(&id).is_some() {
+                            ids.push(id);
+                        } else {
+                            errors.push(ws.state.lock().expect("workspace").message.clone());
+                        }
+                    }
+                    Err(err) => errors.push(err),
+                }
+            }
+            {
+                let mut state = ws.state.lock().expect("workspace");
+                if from_draft && !ids.is_empty() {
+                    state.path_draft.clear();
+                }
+                if ids.len() == 1 && state.kind == kind {
+                    state.selected = ids.first().cloned();
+                }
+                state.message = errors.join("\n");
+            }
+            ws.notify();
+            ids
+        });
+        for id in ids {
+            timer(Duration::from_millis(0)).await;
+            Workspace::start_task(this.clone(), id).await;
+        }
+    }
+
     fn snapshot_value(&self) -> nsh_core::JsonValue {
         build_snapshot(&self.state)
     }

@@ -13,6 +13,8 @@ pub struct PipelineCheckpoint {
     pub translation_complete: bool,
     pub translation_fingerprint: Option<String>,
     pub translation_completed_count: usize,
+    #[serde(default)]
+    pub translation_polish: TranslationPolishCheckpoint,
     pub document_complete: bool,
     pub document_fingerprint: Option<String>,
     pub document_markdown: Option<String>,
@@ -20,6 +22,13 @@ pub struct PipelineCheckpoint {
     pub document_parts: Vec<String>,
     #[serde(default)]
     pub document_parts_fingerprint: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TranslationPolishCheckpoint {
+    pub input: String,
+    pub output: Option<String>,
+    pub segments: Vec<Option<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

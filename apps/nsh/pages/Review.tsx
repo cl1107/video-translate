@@ -4,6 +4,7 @@ import { Button, Input, NavPage, TextView } from 'nsh/base'
 import { titleBar } from 'nsh/desktop'
 import {
   Field,
+  GhostButton,
   Icon,
   NavButton,
   OutlineButton,
@@ -21,6 +22,22 @@ function issuesOf(id: string): ReviewIssue[] {
 
 function segmentAt(id: string, index: number): Segment | undefined {
   return taskById(id)?.segments[index]
+}
+
+type PreviewTrack = 'original' | 'translated' | 'bilingual'
+
+function previewText(
+  segment: Segment | undefined,
+  track: PreviewTrack
+): string {
+  if (!segment) return ''
+  const original = segment.original_text.trim()
+  const translated = segment.translated_text?.trim() ?? ''
+  if (track === 'original') return original
+  if (track === 'translated') return translated
+  return translated && translated !== original
+    ? `${original}\n${translated}`
+    : original
 }
 
 function ReviewHeader(props: { id: string }) {
@@ -59,11 +76,14 @@ function ReviewHeader(props: { id: string }) {
 function MediaBlock(props: {
   id: string
   selected: () => number
-  setSelected: (index: number) => void
+  track: PreviewTrack
+  hasTranslation: boolean
+  setTrack: (track: PreviewTrack) => void
   player: { current?: VideoRef }
   paused: Signal<boolean>
   current: Signal<number>
   duration: Signal<number>
+  previewDuration: number
 }) {
   const stopAt = signal<number | null>(null)
   const task = () => taskById(props.id)
@@ -74,6 +94,18 @@ function MediaBlock(props: {
   const src = () => {
     const path = task()?.video_file.path
     return path ? workspace.fileUrl(path) : ''
+  }
+  const previewSegment = () => {
+    const time = props.current()
+    const active = task()?.segments.find(
+      item => time >= item.start && time < item.end
+    )
+    return (
+      active ??
+      (!playable() && time === 0
+        ? segmentAt(props.id, props.selected())
+        : undefined)
+    )
   }
   return (
     <View class="gap-3 p-4">
@@ -102,7 +134,7 @@ function MediaBlock(props: {
       <If when={!playable()}>
         <View class="h-64 items-center justify-center gap-3 rounded-lg bg-muted">
           <Icon name="video" size={24} class="tint-muted-foreground" />
-          <Text class="text-sm text-muted-foreground">关联视频以预览字幕</Text>
+          <Text class="text-sm text-muted-foreground">关联视频以同步播放</Text>
         </View>
       </If>
       <View class="flex-row flex-wrap gap-2">
@@ -141,16 +173,39 @@ function MediaBlock(props: {
         class="text-xs text-muted-foreground"
         style={{ fontVariant: 'tabular-nums' }}
       >
-        {props.current().toFixed(3)} / {props.duration().toFixed(3)} 秒
+        {props.current().toFixed(3)} / {props.previewDuration.toFixed(3)} 秒
       </Text>
+      <If when={props.hasTranslation}>
+        <View class="flex-row flex-wrap items-center gap-2">
+          <Text class="text-xs text-muted-foreground">字幕预览</Text>
+          <View class="flex-row gap-1 rounded-lg bg-muted p-1">
+            <GhostButton
+              label="原文"
+              testID="preview-original"
+              selected={props.track === 'original'}
+              onPress={() => props.setTrack('original')}
+            />
+            <GhostButton
+              label="译文"
+              testID="preview-translated"
+              selected={props.track === 'translated'}
+              onPress={() => props.setTrack('translated')}
+            />
+            <GhostButton
+              label="双语"
+              testID="preview-bilingual"
+              selected={props.track === 'bilingual'}
+              onPress={() => props.setTrack('bilingual')}
+            />
+          </View>
+        </View>
+      </If>
       <Text class="text-sm text-foreground">
-        {task()?.segments.find(
-          item => props.current() >= item.start && props.current() < item.end
-        )?.original_text ?? ''}
+        {previewText(previewSegment(), props.track)}
       </Text>
       <Timeline
         value={props.current()}
-        max={props.duration()}
+        max={props.previewDuration}
         onChange={time => {
           props.current.set(time)
           props.player.current?.seek(time)
@@ -386,6 +441,12 @@ export function ReviewPage(props: { id: string }) {
   const duration = signal(0)
   const player: { current?: VideoRef } = {}
   const task = () => taskById(props.id)
+  const previewTrack = signal<PreviewTrack>('original')
+  const hasTranslation = () =>
+    task()?.segments.some(segment => !!segment.translated_text?.trim()) ?? false
+  const track = () => (hasTranslation() ? previewTrack() : 'original')
+  const previewDuration = () =>
+    duration() || (task()?.segments.at(-1)?.end ?? 0)
   const issueText = () => {
     const currentTask = task()
     if (!currentTask) return ''
@@ -404,11 +465,14 @@ export function ReviewPage(props: { id: string }) {
                 <MediaBlock
                   id={props.id}
                   selected={() => selected()}
-                  setSelected={index => selected.set(index)}
+                  track={track()}
+                  hasTranslation={hasTranslation()}
+                  setTrack={value => previewTrack.set(value)}
                   player={player}
                   paused={paused}
                   current={current}
                   duration={duration}
+                  previewDuration={previewDuration()}
                 />
               </SectionCard>
               <SectionCard class="gap-3">
@@ -440,14 +504,14 @@ export function ReviewPage(props: { id: string }) {
             <List
               each={task()?.segments ?? []}
               keyExtractor={item => item.id}
-              estimatedItemSize={32}
+              estimatedItemSize={40}
               class="h-32 shrink-0 rounded-lg border border-border bg-card"
               contentStyle={{ padding: 4 }}
             >
               {(item, index) => (
                 <Button
                   selected={selected() === index()}
-                  class="h-8 flex-row items-center gap-2 rounded-md px-2 hover:bg-muted selected:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+                  class={`${track() === 'bilingual' ? 'h-12' : 'h-8'} flex-row items-center gap-2 rounded-md px-2 hover:bg-muted selected:bg-accent focus-visible:outline-2 focus-visible:outline-ring`}
                   onPress={() => {
                     selected.set(index())
                     player.current?.seek(item().start)
@@ -463,9 +527,9 @@ export function ReviewPage(props: { id: string }) {
                   </Text>
                   <Text
                     class="min-w-0 flex-1 text-sm text-foreground"
-                    style={{ numberOfLines: 1 }}
+                    style={{ numberOfLines: track() === 'bilingual' ? 2 : 1 }}
                   >
-                    {item().original_text}
+                    {previewText(item(), track())}
                   </Text>
                 </Button>
               )}
