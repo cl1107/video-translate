@@ -2,7 +2,7 @@
 
 桌面端已迁移到 [Longbridge Native Shell](https://nsh.dev) mixed 模式：Rust 负责领域、SQLite、ASR 与流水线，TSX 负责界面（热更新）。默认开发/运行路径是本目录，**不再依赖 Electron**。
 
-截至目前，[最新稳定版](https://github.com/longbridge/nsh/releases/tag/v0.6.0) 与本机验证版本均为 `nsh 0.6.0`。当前分发验收目标是 macOS arm64。
+截至目前，[最新稳定版](https://github.com/longbridge/nsh/releases/tag/v0.7.2) 与本机验证版本均为 `nsh 0.7.2`。当前分发验收目标是 macOS arm64。
 
 ## 命令
 
