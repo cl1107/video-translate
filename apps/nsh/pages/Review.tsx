@@ -29,7 +29,10 @@ function ReviewHeader(props: { id: string }) {
     <View
       class="h-14 flex-row items-center justify-between border-b border-border bg-card px-6"
       desktop={{ windowDrag: true }}
-      style={{ paddingLeft: Math.max(titleBar().left, 24) }}
+      style={{
+        paddingLeft: Math.max(titleBar().left, 24),
+        paddingRight: Math.max(titleBar().right + 8, 24),
+      }}
     >
       <View class="min-w-0 flex-1 flex-row items-center gap-3 pr-4">
         <If when={nav.routes().length > 1}>

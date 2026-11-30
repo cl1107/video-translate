@@ -2,7 +2,7 @@
 
 桌面端已迁移到 [Longbridge Native Shell](https://nsh.dev) mixed 模式：Rust 负责领域、SQLite、ASR 与流水线，TSX 负责界面（热更新）。默认开发/运行路径是本目录，**不再依赖 Electron**。
 
-截至目前，[最新稳定版](https://github.com/longbridge/nsh/releases/tag/v0.7.2) 与本机验证版本均为 `nsh 0.7.2`。当前分发验收目标是 macOS arm64。
+开发环境使用 [NSH 0.7.2](https://github.com/longbridge/nsh/releases/tag/v0.7.2) 和 Rust。Windows 使用 MSVC Rust 工具链及 Visual Studio C++ Build Tools。当前 GitHub Release 流程打包 macOS arm64。
 
 ## 命令
 
@@ -11,11 +11,11 @@
 ```sh
 nsh check apps/nsh     # cargo check + TSX 类型
 nsh test apps/nsh      # 领域测试 + App.test.tsx
-nsh run apps/nsh       # TSX 入口，本机 AppKit 窗口（macOS）
+nsh run apps/nsh       # macOS 使用 AppKit，Windows 使用 Win32
 cargo run --manifest-path apps/nsh/Cargo.toml --bin vt -- check
 ```
 
-打包：
+macOS 打包：
 
 ```sh
 nsh package apps/nsh --target macos --out apps/nsh/.nsh/out

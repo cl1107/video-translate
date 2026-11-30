@@ -33,8 +33,13 @@ import {
 } from '../store'
 
 function Header() {
-  const pad = () =>
+  const paddingLeft = () =>
     windowSize().width < 1150 ? Math.max(titleBar().left, 24) : 24
+  const paddingRight = () => {
+    // The centered max-w-5xl row already clears part of the native controls.
+    const gutter = Math.max(0, (windowSize().width - 1024) / 2)
+    return Math.max(24, titleBar().right + 8 - gutter)
+  }
   const count = () => visibleTasks().length
   return (
     <View
@@ -43,7 +48,7 @@ function Header() {
     >
       <View
         class="h-full w-full max-w-5xl flex-row items-center justify-between gap-3 px-6"
-        style={{ paddingLeft: pad() }}
+        style={{ paddingLeft: paddingLeft(), paddingRight: paddingRight() }}
       >
         <View class="flex-row items-center gap-2">
           <Logo />

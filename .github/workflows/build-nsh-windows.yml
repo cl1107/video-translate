@@ -1,0 +1,45 @@
+name: Build NSH Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/nsh/**'
+      - '.github/workflows/build-nsh-windows.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build NSH Windows x64
+    runs-on: windows-2025
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install NSH 0.7.2
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'nsh-windows-x86_64.zip'
+          Invoke-WebRequest -Uri 'https://github.com/longbridge/nsh/releases/download/v0.7.2/nsh-windows-x86_64.zip' -OutFile $archive
+          $checksum = 'f22684757c75e744a3ede334ee0f3c395970f81e975349f33295d61734b7d640'
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $checksum) {
+            throw 'NSH archive checksum mismatch'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+          Join-Path $env:RUNNER_TEMP 'nsh/bin' >> $env:GITHUB_PATH
+
+      - name: Build Windows package
+        shell: pwsh
+        run: |
+          nsh --version
+          nsh package apps/nsh --target windows --out apps/nsh/.nsh/out-windows
+
+      - name: Upload Windows package
+        uses: actions/upload-artifact@v7
+        with:
+          name: video-translate-nsh-windows-x64
+          path: apps/nsh/.nsh/out-windows/*.zip
+          if-no-files-found: error
