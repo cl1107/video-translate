@@ -2,11 +2,11 @@
 
 把本地音视频或在线链接转成可校对的字幕，也可以整理成带时间索引的 Markdown 文稿。桌面端基于 Longbridge Native Shell（NSH），命令行工具 `vt` 复用同一套 Rust 处理流程。
 
-[产品官网](https://cl1107.github.io/video-translate/) · [下载 macOS Apple Silicon 版](https://github.com/cl1107/video-translate/releases/tag/v0.9.2) · [安装与使用](docs/installation.md)
+[产品官网](https://cl1107.github.io/video-translate/) · [下载 macOS Apple Silicon 版](https://github.com/cl1107/video-translate/releases/tag/v0.9.3) · [安装与使用](docs/installation.md)
 
 ## 安装与上手
 
-1. 下载 v0.9.2 的 NSH ZIP，核对校验和，解压后将「视频翻译助手.app」拖到「应用程序」。
+1. 下载 v0.9.3 的 NSH ZIP，核对校验和，解压后将「视频翻译助手.app」拖到「应用程序」。
 2. 单独安装 FFmpeg / FFprobe。在应用设置中运行「系统自检」，需要本地语音识别时点「下载 SenseVoice」。导入在线链接另需 yt-dlp，处理 YouTube 链接需 Node.js 22+。
 3. 导入一个本地音视频，选择「仅提取原文」即可生成原文 SRT。需要翻译字幕、润色或整理 Markdown 时，在设置中填写 OpenAI 兼容 Endpoint、模型 ID，以及服务要求的 API Key。
 

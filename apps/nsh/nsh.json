@@ -1,7 +1,7 @@
 {
   "name": "视频翻译助手",
   "id": "com.cl1107.video-translate",
-  "version": "0.9.2",
+  "version": "0.9.3",
   "build": 1,
   "appearance": "system",
   "theme": "theme.json",
