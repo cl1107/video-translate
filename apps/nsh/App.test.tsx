@@ -358,7 +358,7 @@ test('first-run onboarding checks environment and shows macOS and Windows guides
 
   await app.press('macOS')
   await app.waitFor('text:/brew install ffmpeg-full/')
-  await app.press('复制命令')
+  await app.press('label:复制命令 brew install ffmpeg-full')
   await app.waitFor('已复制安装命令')
   expect(app.clipboard()).toBe('brew install ffmpeg-full')
 

@@ -42,6 +42,7 @@ function CommandRow(props: {
         </View>
         <OutlineButton
           label="复制命令"
+          accessibilityLabel={`复制命令 ${props.command}`}
           onPress={() => void copyCommand(props.command)}
         />
       </View>
