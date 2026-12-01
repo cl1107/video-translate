@@ -49,6 +49,14 @@ jobs:
       - name: Build Windows package
         shell: pwsh
         run: |
+          $lockfile = Get-Content -LiteralPath 'apps/nsh/Cargo.lock' -Raw
+          if ($lockfile -match 'name = "sherpa-onnx-sys"\r?\nversion = "([^"]+)"') {
+            $sherpaDir = Join-Path $env:RUNNER_TOOL_CACHE 'sherpa-onnx'
+            $sherpaArchive = Join-Path $sherpaDir "sherpa-onnx-v$($Matches[1])-win-x64-static-MT-Release-lib.tar.bz2"
+            if (Test-Path -LiteralPath $sherpaArchive) {
+              $env:SHERPA_ONNX_ARCHIVE_DIR = $sherpaDir
+            }
+          }
           nsh --version
           nsh package apps/nsh --target windows --out apps/nsh/.nsh/out-windows
 
