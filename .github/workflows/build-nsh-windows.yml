@@ -21,6 +21,13 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Add Git Bash to PATH
+        if: vars.NSH_WINDOWS_SELF_HOSTED == 'true'
+        shell: pwsh
+        run: |
+          $gitRoot = Split-Path -Parent (Split-Path -Parent (Get-Command git.exe).Source)
+          Join-Path $gitRoot 'bin' >> $env:GITHUB_PATH
+
       - name: Set up Rust
         if: vars.NSH_WINDOWS_SELF_HOSTED == 'true'
         uses: dtolnay/rust-toolchain@stable
