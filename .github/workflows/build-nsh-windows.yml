@@ -14,10 +14,16 @@ permissions:
 jobs:
   build:
     name: Build NSH Windows x64
-    runs-on: windows-2025
+    runs-on: ${{ vars.NSH_WINDOWS_SELF_HOSTED == 'true' && 'video-translate-windows' || 'windows-2025' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        if: vars.NSH_WINDOWS_SELF_HOSTED == 'true'
+        uses: dtolnay/rust-toolchain@stable
 
       - name: Install NSH 0.7.2
         shell: pwsh
