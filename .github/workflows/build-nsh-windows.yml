@@ -21,22 +21,24 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Add Git Bash to PATH
+      - name: Use the runner's Rust toolchain
         if: vars.NSH_WINDOWS_SELF_HOSTED == 'true'
         shell: pwsh
         run: |
-          $gitRoot = Split-Path -Parent (Split-Path -Parent (Get-Command git.exe).Source)
-          Join-Path $gitRoot 'bin' >> $env:GITHUB_PATH
-
-      - name: Set up Rust
-        if: vars.NSH_WINDOWS_SELF_HOSTED == 'true'
-        uses: dtolnay/rust-toolchain@stable
+          $rustBin = Join-Path $env:RUNNER_TOOL_CACHE 'rust/bin'
+          if (!(Test-Path -LiteralPath (Join-Path $rustBin 'cargo.exe'))) {
+            throw "Install the Windows Rust toolchain in $env:RUNNER_TOOL_CACHE/rust before enabling this runner."
+          }
+          $rustBin >> $env:GITHUB_PATH
 
       - name: Install NSH 0.7.2
         shell: pwsh
         run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'nsh-windows-x86_64.zip'
-          Invoke-WebRequest -Uri 'https://github.com/longbridge/nsh/releases/download/v0.7.2/nsh-windows-x86_64.zip' -OutFile $archive
+          $archive = Join-Path $env:RUNNER_TOOL_CACHE 'nsh-0.7.2-windows-x86_64.zip'
+          if (!(Test-Path -LiteralPath $archive)) {
+            $archive = Join-Path $env:RUNNER_TEMP 'nsh-windows-x86_64.zip'
+            Invoke-WebRequest -Uri 'https://github.com/longbridge/nsh/releases/download/v0.7.2/nsh-windows-x86_64.zip' -OutFile $archive -TimeoutSec 120
+          }
           $checksum = 'f22684757c75e744a3ede334ee0f3c395970f81e975349f33295d61734b7d640'
           if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $checksum) {
             throw 'NSH archive checksum mismatch'
