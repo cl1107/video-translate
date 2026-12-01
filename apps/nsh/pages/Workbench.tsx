@@ -34,7 +34,7 @@ import {
   WorkflowButton,
 } from '../components/ui'
 import type { TaskLog } from '../types'
-import { pushReview } from '../nav'
+import { nav, pushReview } from '../nav'
 import { OnboardingPage } from './Onboarding'
 import { SettingsPage } from './Settings'
 import {
@@ -304,7 +304,11 @@ function formatTaskLogs(logs: TaskLog[]) {
     .join('\n\n')
 }
 
-function SelectedBody(props: { showLogs: boolean; close?: () => void }) {
+function SelectedBody(props: {
+  showLogs: boolean
+  toggleLogs: () => void
+  close?: () => void
+}) {
   const task = () => selectedTask()
   const running = () => !!task() && isRunning(task()!.status)
   const paused = () => {
@@ -397,15 +401,20 @@ function SelectedBody(props: { showLogs: boolean; close?: () => void }) {
             }}
           />
         </If>
-        <PrimaryButton
-          label="校对工作台"
-          onPress={() => {
-            const id = task()?.id
-            if (id) {
+        <If when={task()?.kind === 'subtitle'}>
+          <PrimaryButton
+            label="校对工作台"
+            onPress={() => {
+              const current = task()
+              if (current?.kind !== 'subtitle') return
               props.close?.()
-              pushReview(id)
-            }
-          }}
+              pushReview(current.id)
+            }}
+          />
+        </If>
+        <OutlineButton
+          label={props.showLogs ? '收起日志' : '查看日志'}
+          onPress={props.toggleLogs}
         />
         <If when={burnedVideo()}>
           <OutlineButton
@@ -471,7 +480,7 @@ function TaskAction(props: {
 }) {
   return (
     <Button
-      class={`size-8 shrink-0 items-center justify-center rounded-md focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-40 ${props.destructive ? 'hover:bg-destructive/10' : 'hover:bg-muted'}`}
+      class={`size-8 shrink-0 items-center justify-center rounded-md focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-40 ${props.destructive ? 'hover:bg-destructive/10' : 'hover:bg-accent'}`}
       accessibilityLabel={`${props.label} ${props.taskName}`}
       tooltip={
         <Tooltip
@@ -537,6 +546,17 @@ function TasksPanel(props: { close?: () => void }) {
             const showLogs = () => selected() && logTaskId() === task().id
             const running = () => isRunning(task().status)
             const outputDir = () => task().output_artifacts?.output_directory
+            const isDocument = () => task().kind === 'document'
+            const documentPath = () => {
+              const current = task()
+              if (current.status === 'completed')
+                return current.output_artifacts?.polished_markdown
+            }
+            const videoPath = () => task().output_artifacts?.burned_video
+            const toggleLogs = () => {
+              const id = task().id
+              logTaskId.set(showLogs() ? null : id)
+            }
             const statusColor = () =>
               task().status === 'failed'
                 ? 'text-destructive'
@@ -546,7 +566,7 @@ function TasksPanel(props: { close?: () => void }) {
             return (
               <View class="gap-2">
                 <View
-                  class={`flex-row items-center gap-1 rounded-lg border bg-card pr-2 ${selected() ? 'border-ring' : 'border-border'}`}
+                  class={`flex-row items-center gap-1 rounded-lg border bg-card pr-2 hover:bg-muted ${selected() ? 'border-ring' : 'border-border'}`}
                 >
                   <Button
                     selected={selected()}
@@ -554,7 +574,7 @@ function TasksPanel(props: { close?: () => void }) {
                       logTaskId.set(null)
                       workspace.selectTask(task().id)
                     }}
-                    class="min-w-0 flex-1 gap-2 rounded-md px-3 py-3 hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+                    class="min-w-0 flex-1 gap-2 rounded-md px-3 py-3 focus-visible:outline-2 focus-visible:outline-ring"
                   >
                     <View class="flex-row items-center gap-3">
                       <Icon
@@ -605,16 +625,32 @@ function TasksPanel(props: { close?: () => void }) {
                         if (path) workspace.openPath(path)
                       }}
                     />
-                    <TaskAction
-                      icon="logs"
-                      label={showLogs() ? '收起日志' : '查看日志'}
-                      taskName={task().video_file.name}
-                      onPress={() => {
-                        const id = task().id
-                        logTaskId.set(showLogs() ? null : id)
-                        if (!selected()) workspace.selectTask(id)
-                      }}
-                    />
+                    <If when={isDocument()}>
+                      <TaskAction
+                        icon="document"
+                        label="查看文稿"
+                        taskName={task().video_file.name}
+                        disabled={!documentPath()}
+                        onPress={() => {
+                          const path = documentPath()
+                          if (!path) return
+                          props.close?.()
+                          nav.push({ name: 'document', id: task().id, path })
+                        }}
+                      />
+                    </If>
+                    <If when={!isDocument()}>
+                      <TaskAction
+                        icon="video"
+                        label="打开视频"
+                        taskName={task().video_file.name}
+                        disabled={!videoPath()}
+                        onPress={() => {
+                          const path = videoPath()
+                          if (path) workspace.openPath(path)
+                        }}
+                      />
+                    </If>
                     <TaskAction
                       icon="trash"
                       label="删除任务"
@@ -629,7 +665,11 @@ function TasksPanel(props: { close?: () => void }) {
                 </View>
                 <If when={selected()}>
                   <SectionCard class="gap-3 p-4">
-                    <SelectedBody showLogs={showLogs()} close={props.close} />
+                    <SelectedBody
+                      showLogs={showLogs()}
+                      toggleLogs={toggleLogs}
+                      close={props.close}
+                    />
                   </SectionCard>
                 </If>
               </View>

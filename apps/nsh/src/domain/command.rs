@@ -115,6 +115,7 @@ pub fn run_capture_cancellable(
     let mut command = Command::new(program);
     command
         .args(args)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(unix)]
@@ -187,6 +188,16 @@ pub fn first_version_line(text: &str) -> Option<String> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    #[test]
+    fn captured_commands_have_no_terminal_input() {
+        let (code, _, stderr) = run_capture(
+            Path::new("/bin/sh"),
+            &["-c", "test /dev/fd/0 -ef /dev/null"],
+        )
+        .unwrap();
+        assert_eq!(code, 0, "{stderr}");
+    }
+
     #[test]
     fn cancellation_stops_running_process_and_children() {
         let started = std::time::Instant::now();

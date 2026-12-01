@@ -1,6 +1,6 @@
 import type { Signal, VideoRef } from 'nsh'
 import { List, Scroll, Text, Video, View, effect, signal } from 'nsh'
-import { Button, Input, NavPage, TextView } from 'nsh/base'
+import { Button, Input, NavPage } from 'nsh/base'
 import { titleBar } from 'nsh/desktop'
 import {
   Field,
@@ -303,9 +303,7 @@ function TimingControls(props: {
 function Editor(props: {
   id: string
   selected: Signal<number>
-  player: { current?: VideoRef }
   current: Signal<number>
-  paused: Signal<boolean>
   duration: Signal<number>
 }) {
   const task = () => taskById(props.id)
@@ -321,30 +319,8 @@ function Editor(props: {
       ...(task()?.segments.map(item => item.end) ?? [1]),
       1
     )
-  const markdown = () => {
-    const path = task()?.output_artifacts?.polished_markdown
-    if (!path) return '文稿尚未生成。'
-    return workspace.readMarkdown(path)
-  }
   return (
     <SectionCard class="gap-3">
-      <If when={task()?.kind === 'document'}>
-        <TextView
-          markdown={markdown()}
-          selectable
-          class="gap-3 text-sm text-foreground"
-          onLinkPress={event => {
-            const seconds = event.url.startsWith('#t=')
-              ? Number(event.url.slice(3))
-              : NaN
-            if (Number.isFinite(seconds) && seconds >= 0) {
-              props.player.current?.seek(seconds)
-              props.current.set(seconds)
-              props.paused.set(false)
-            }
-          }}
-        />
-      </If>
       <Text class="text-sm text-muted-foreground">
         {segment()
           ? `${segment()!.start.toFixed(2)}s – ${segment()!.end.toFixed(2)}s`
@@ -406,12 +382,8 @@ function Editor(props: {
       <If when={canReuseTask(task())}>
         <View class="flex-row gap-2">
           <OutlineButton
-            label={task()?.kind === 'document' ? '复用到字幕' : '复用到文稿'}
-            onPress={() =>
-              void workspace.reuseSelected(
-                task()?.kind === 'document' ? 'subtitle' : 'document'
-              )
-            }
+            label="复用到文稿"
+            onPress={() => void workspace.reuseSelected('document')}
           />
         </View>
       </If>
@@ -424,9 +396,7 @@ function Editor(props: {
           }}
         />
         <PrimaryButton
-          label={
-            task()?.kind === 'document' ? '保存并重新整理' : '保存并重新导出'
-          }
+          label="保存并重新导出"
           onPress={() => void workspace.saveReview(props.id)}
         />
       </View>
@@ -538,9 +508,7 @@ export function ReviewPage(props: { id: string }) {
               <Editor
                 id={props.id}
                 selected={selected}
-                player={player}
                 current={current}
-                paused={paused}
                 duration={duration}
               />
             </Scroll>

@@ -2,6 +2,7 @@ import { View, mount } from 'nsh'
 import { NavStack } from 'nsh/base'
 import { Window } from 'nsh/desktop'
 import { nav } from './nav'
+import { DocumentPreview } from './pages/DocumentPreview'
 import { ReviewPage } from './pages/Review'
 import { Workbench } from './pages/Workbench'
 
@@ -15,13 +16,16 @@ function App() {
     >
       <View class="flex-1 bg-background">
         <NavStack state={nav} class="flex-1">
-          {route =>
-            route.name === 'review' ? (
-              <ReviewPage id={route.id} />
-            ) : (
-              <Workbench />
-            )
-          }
+          {route => {
+            switch (route.name) {
+              case 'review':
+                return <ReviewPage id={route.id} />
+              case 'document':
+                return <DocumentPreview id={route.id} path={route.path} />
+              case 'workbench':
+                return <Workbench />
+            }
+          }}
         </NavStack>
       </View>
     </Window>
