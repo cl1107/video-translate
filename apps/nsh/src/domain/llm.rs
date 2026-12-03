@@ -1,6 +1,9 @@
+use std::time::Instant;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::diagnostics;
 use super::model::{GlossaryEntry, ModelThinking, ThinkingLevel, ThinkingProtocol};
 
 pub trait Completer: Send + Sync {
@@ -104,34 +107,136 @@ impl OpenAiCompleter {
         user: &str,
         thinking: ModelThinking,
     ) -> Result<String, String> {
-        let body = self.request_body(model, system, user, thinking)?;
-        let url = format!("{}/chat/completions", self.base_url);
-        let response = ureq::post(&url)
-            .timeout(std::time::Duration::from_secs(120))
-            .set("Authorization", &format!("Bearer {}", self.api_key))
-            .set("Content-Type", "application/json")
-            .send_json(body)
-            .map_err(|err| format!("模型服务请求失败: {err}"))?;
-        let value: Value = response
-            .into_json()
-            .map_err(|err| format!("解析模型服务响应失败: {err}"))?;
-        if value
-            .pointer("/choices/0/finish_reason")
-            .and_then(Value::as_str)
-            == Some("length")
-        {
-            return Err("模型服务输出达到长度上限，返回内容不完整".into());
+        let model = if model.trim().is_empty() {
+            &self.model
+        } else {
+            model
+        };
+        let started = Instant::now();
+        let tracing = diagnostics::active();
+        if tracing {
+            let safe_model = model.len() <= 160
+                && !model.starts_with('/')
+                && !model.contains("..")
+                && (!model.contains(&self.api_key) || self.api_key == "local")
+                && model
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-:/".contains(&byte))
+                && !model.contains("://");
+            diagnostics::record(
+                "model.request",
+                json!({
+                    "model": safe_model.then_some(model),
+                    "thinking": thinking,
+                    "timeout_ms": 120_000,
+                    "input_bytes": user.len(),
+                }),
+            );
         }
-        let content = value
-            .pointer("/choices/0/message/content")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "模型服务响应缺少 choices[0].message.content 文本".to_string())?
-            .trim();
-        if content.is_empty() {
-            return Err("模型服务返回空内容".into());
+        let mut receipt = json!(null);
+        let result = (|| {
+            let body = self
+                .request_body(model, system, user, thinking)
+                .map_err(CompletionError::Configuration)?;
+            let url = format!("{}/chat/completions", self.base_url);
+            let response = ureq::post(&url)
+                .timeout(std::time::Duration::from_secs(120))
+                .set("Authorization", &format!("Bearer {}", self.api_key))
+                .set("Content-Type", "application/json")
+                .send_json(body);
+            if tracing {
+                match &response {
+                    Ok(response) | Err(ureq::Error::Status(_, response)) => {
+                        let request_id = ["x-request-id", "request-id", "x-ms-request-id"]
+                            .iter()
+                            .find_map(|name| response.header(name))
+                            .filter(|id| safe_request_id(id, &self.api_key, system, user));
+                        receipt =
+                            json!({ "http_status": response.status(), "request_id": request_id });
+                    }
+                    Err(ureq::Error::Transport(err)) => {
+                        receipt = json!({ "transport_error": format!("{:?}", err.kind()) });
+                    }
+                }
+            }
+            let response = response.map_err(|error| CompletionError::Request(Box::new(error)))?;
+            let value: Value = response.into_json().map_err(CompletionError::InvalidJson)?;
+            if value
+                .pointer("/choices/0/finish_reason")
+                .and_then(Value::as_str)
+                == Some("length")
+            {
+                return Err(CompletionError::Truncated);
+            }
+            let content = value
+                .pointer("/choices/0/message/content")
+                .and_then(Value::as_str)
+                .ok_or(CompletionError::MissingContent)?
+                .trim();
+            if content.is_empty() {
+                return Err(CompletionError::EmptyContent);
+            }
+            Ok(content.to_string())
+        })();
+        if tracing {
+            receipt["duration_ms"] = json!(started.elapsed().as_millis());
+            match &result {
+                Ok(content) => {
+                    receipt["outcome"] = json!("ok");
+                    receipt["output_bytes"] = json!(content.len());
+                }
+                Err(error) => {
+                    receipt["outcome"] = json!("failed");
+                    receipt["error_kind"] = json!(error.kind());
+                }
+            }
+            diagnostics::record("model.response", receipt);
         }
-        Ok(content.to_string())
+        result.map_err(|error| error.to_string())
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum CompletionError {
+    #[error("{0}")]
+    Configuration(String),
+    #[error("模型服务请求失败: {0}")]
+    Request(Box<ureq::Error>),
+    #[error("解析模型服务响应失败: {0}")]
+    InvalidJson(std::io::Error),
+    #[error("模型服务输出达到长度上限，返回内容不完整")]
+    Truncated,
+    #[error("模型服务响应缺少 choices[0].message.content 文本")]
+    MissingContent,
+    #[error("模型服务返回空内容")]
+    EmptyContent,
+}
+
+impl CompletionError {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Configuration(_) => "invalid_configuration",
+            Self::Request(error) => match error.as_ref() {
+                ureq::Error::Transport(_) => "transport",
+                ureq::Error::Status(_, _) => "http_status",
+            },
+            Self::InvalidJson(_) => "invalid_json",
+            Self::Truncated => "length_limit",
+            Self::MissingContent => "missing_content",
+            Self::EmptyContent => "empty_content",
+        }
+    }
+}
+
+fn safe_request_id(id: &str, api_key: &str, system: &str, user: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        && ![api_key, system, user]
+            .iter()
+            .any(|value| !value.is_empty() && id.contains(*value))
 }
 
 impl Completer for OpenAiCompleter {

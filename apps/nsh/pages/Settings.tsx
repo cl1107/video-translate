@@ -1,6 +1,7 @@
 import { Scroll, Text, View, signal } from 'nsh'
 import { AlertDialog } from 'nsh/base'
 import { setColorScheme } from 'nsh'
+import { SubtitleColorField } from '../components/SubtitleColorField'
 import {
   AutocompleteField,
   Field,
@@ -21,6 +22,7 @@ import {
   state,
   workspace,
 } from '../store'
+import { Maintenance } from './Maintenance'
 
 import type {
   ModelRoute,
@@ -382,6 +384,19 @@ export function SettingsPage() {
                     }
                   />
                   <OptionField
+                    label="字幕格式"
+                    value={settings().output_format}
+                    items={[
+                      { value: 'srt', title: 'SRT（推荐）' },
+                      { value: 'vtt', title: 'VTT' },
+                      { value: 'txt', title: 'TXT 纯文本' },
+                    ]}
+                    onChange={value => {
+                      if (value === 'srt' || value === 'vtt' || value === 'txt')
+                        patchSettings({ output_format: value })
+                    }}
+                  />
+                  <OptionField
                     label="字幕输出位置"
                     value={
                       settings().subtitle_output_location === 'source-directory'
@@ -406,27 +421,26 @@ export function SettingsPage() {
                   <Text class="text-base font-semibold text-foreground">
                     字幕颜色
                   </Text>
+                  <Text class="text-xs text-muted-foreground">
+                    用于双语 ASS 和硬字幕烧录
+                  </Text>
                   <View class="flex-row gap-4">
-                    <View class="flex-1">
-                      <LabeledField
-                        label="原文颜色"
-                        placeholder="#FFFFFF"
-                        value={settings().original_subtitle_color}
-                        onChange={value =>
-                          patchSettings({ original_subtitle_color: value })
-                        }
-                      />
-                    </View>
-                    <View class="flex-1">
-                      <LabeledField
-                        label="译文颜色"
-                        placeholder="#FFFF00"
-                        value={settings().translated_subtitle_color}
-                        onChange={value =>
-                          patchSettings({ translated_subtitle_color: value })
-                        }
-                      />
-                    </View>
+                    <SubtitleColorField
+                      label="原文颜色"
+                      fallback="#FFFFFF"
+                      value={settings().original_subtitle_color}
+                      onChange={value =>
+                        patchSettings({ original_subtitle_color: value })
+                      }
+                    />
+                    <SubtitleColorField
+                      label="译文颜色"
+                      fallback="#FFFF00"
+                      value={settings().translated_subtitle_color}
+                      onChange={value =>
+                        patchSettings({ translated_subtitle_color: value })
+                      }
+                    />
                   </View>
                 </SectionCard>
                 <SectionCard>
@@ -799,15 +813,7 @@ export function SettingsPage() {
                   </View>
                 </If>
               </SectionCard>
-              <SectionCard>
-                <Text class="text-sm font-semibold text-foreground">关于</Text>
-                <View class="flex-row items-center justify-between">
-                  <Text class="text-sm text-foreground">视频翻译助手</Text>
-                  <Text class="text-sm text-muted-foreground">
-                    {`v${state().app_version}`}
-                  </Text>
-                </View>
-              </SectionCard>
+              <Maintenance />
             </If>
           </View>
         </View>

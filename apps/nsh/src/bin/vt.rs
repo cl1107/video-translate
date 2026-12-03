@@ -9,12 +9,13 @@ use std::{
 
 use nsh_app_video_translate::domain::{
     db::Database,
+    diagnostics,
     legacy_import::import_legacy,
     llm,
     model::{GlossaryEntry, SubtitleBurnMode, SubtitleProcessingMode, TaskKind, TaskRuntimeOptions, TaskStatus},
     paths,
     pipeline::{
-        AbortFlag, PipelineHooks, Runtime, create_reused_task, create_task_from_input, run_task,
+        AbortFlag, PipelineHooks, create_reused_task, create_task_from_input, run_configured_task,
     },
     review,
     settings::{AppSettings, LEGACY_LLM_SERVICE_ID, parse_settings_json},
@@ -72,6 +73,7 @@ fn print_help() {
   vt task list [--json]
   vt task get <id> [--json]
   vt task logs <id> [--json]
+  vt task diagnostics <id> [--json]   读取开发者诊断日志
   vt task markdown <id> [--json]
   vt task issues <id> [--json]
   vt task delete <id> [--json]
@@ -391,7 +393,6 @@ fn run_pipeline_task(
     let _ = db.upsert_task(&task);
 
     let (translate_key, polish_key) = task_api_keys(&task.options);
-    let runtime = Runtime::for_task(&settings, &task, &translate_key, &polish_key);
 
     let abort = AbortFlag::new();
     let json_mode = opts.json;
@@ -403,7 +404,7 @@ fn run_pipeline_task(
             let _ = db.upsert_task(&ev.task);
         }),
     };
-    let task = run_task(task, &runtime, &abort, &mut hooks);
+    let task = run_configured_task(task, &settings, &translate_key, &polish_key, &abort, &mut hooks);
     if let Ok(db) = Database::open_default() {
         let _ = db.upsert_task(&task);
     }
@@ -512,6 +513,13 @@ fn handle_config(opts: &GlobalOpts, args: &[String]) -> ExitCode {
                 "downloadCookieBrowser" | "download_cookie_browser" => {
                     settings.download_cookie_browser = val;
                 }
+                "developerMode" | "developer_mode" => {
+                    settings.developer_mode = match val.as_str() {
+                        "true" => true,
+                        "false" => false,
+                        _ => return emit_err(opts, "developer_mode 需要 true 或 false"),
+                    };
+                }
                 "polishTranscript" | "polish_transcript" => {
                     settings.polish_transcript = matches!(val.as_str(), "true" | "1" | "yes")
                 }
@@ -607,6 +615,19 @@ fn handle_task(opts: &GlobalOpts, args: &[String]) -> ExitCode {
                 Err(err) => emit_err(opts, &err),
             }
         }
+        "diagnostics" => {
+            let Some(id) = args.get(1) else {
+                return emit_err(opts, "用法: vt task diagnostics <id>");
+            };
+            match diagnostics::read(id) {
+                Ok(text) if !opts.json => emit_ok(opts, Value::Null, text.trim_end()),
+                Ok(text) => match text.lines().map(serde_json::from_str::<Value>).collect::<Result<Vec<_>, _>>() {
+                    Ok(events) => emit_ok(opts, json!({"events": events}), ""),
+                    Err(err) => emit_err(opts, &format!("诊断记录格式错误：{err}")),
+                },
+                Err(err) => emit_err(opts, &err),
+            }
+        }
         "logs" => {
             let Some(id) = args.get(1) else {
                 return emit_err(opts, "用法: vt task logs <id>");
@@ -667,7 +688,7 @@ fn handle_task(opts: &GlobalOpts, args: &[String]) -> ExitCode {
             let Some(id) = args.get(1) else {
                 return emit_err(opts, "用法: vt task delete <id>");
             };
-            match db.delete_task(id) {
+            match diagnostics::remove(id).and_then(|()| db.delete_task(id)) {
                 Ok(()) => emit_ok(opts, json!({ "deleted": id }), &format!("已删除任务 {id}")),
                 Err(err) => emit_err(opts, &err),
             }
@@ -709,12 +730,11 @@ fn handle_task(opts: &GlobalOpts, args: &[String]) -> ExitCode {
             };
             let _ = db.upsert_task(&task);
             let (translate_key, polish_key) = task_api_keys(&task.options);
-            let runtime = Runtime::for_task(&settings, &task, &translate_key, &polish_key);
             let abort = AbortFlag::new();
             let mut hooks = PipelineHooks {
                 on_event: Box::new(|_| {}),
             };
-            let finished = run_task(task, &runtime, &abort, &mut hooks);
+            let finished = run_configured_task(task, &settings, &translate_key, &polish_key, &abort, &mut hooks);
             let _ = db.upsert_task(&finished);
             if finished.status == TaskStatus::Completed {
                 emit_ok(
@@ -729,7 +749,7 @@ fn handle_task(opts: &GlobalOpts, args: &[String]) -> ExitCode {
                 )
             }
         }
-        _ => emit_err(opts, "用法: vt task <list|get|logs|markdown|issues|delete|reuse>"),
+        _ => emit_err(opts, "用法: vt task <list|get|logs|diagnostics|markdown|issues|delete|reuse>"),
     }
 }
 

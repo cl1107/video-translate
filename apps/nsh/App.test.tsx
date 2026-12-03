@@ -14,6 +14,24 @@ async function uncheckBurn(app: Awaited<ReturnType<typeof open>>) {
   await app.press('烧录硬字幕')
 }
 
+test('saves the default subtitle format and subtitle color', async () => {
+  const { app } = await start()
+  await app.press('设置')
+  await app.press('label:字幕格式')
+  await app.press('TXT 纯文本')
+  await app.press('label:选择原文颜色，当前 #FFFFFF')
+  await app.clear('label:原文颜色十六进制值')
+  await app.type('label:原文颜色十六进制值', '#123456')
+  await app.submit('label:原文颜色十六进制值')
+  await app.waitFor('label:选择原文颜色，当前 #123456')
+  await app.keyboard.press('escape')
+  const workspace = new Workspace()
+  expect(workspace.snapshot()).toMatchObject({
+    settings: { output_format: 'txt', original_subtitle_color: '#123456' },
+  })
+  workspace.dispose()
+})
+
 test('shows the workbench', async () => {
   const { app } = await start()
   expect(app.texts()).toContain('视频翻译助手')
@@ -45,6 +63,27 @@ test('switching workflow updates both columns', async () => {
   await app.press('字幕')
   await app.waitFor('字幕任务')
   expect(app.shows('已完成')).toBe(true)
+})
+
+test('new translation tasks capture the selected hard subtitle mode', async () => {
+  const { app } = await start()
+  const burnMode = 'label:烧录内容'
+  await app.press(burnMode)
+  await app.press('仅译文')
+  await app.press('仅提取原文')
+  await app.waitFor('将烧录原文字幕')
+  expect(app.shows(burnMode)).toBe(false)
+  await app.press('翻译字幕')
+  await app.waitFor('仅译文')
+  await app.type('text:本地文件、字幕或视频链接', fixture)
+  await app.press('开始')
+  await app.waitFor('text:/已完成/', { timeout: 8000 })
+
+  const reopened = new Workspace()
+  expect(reopened.snapshot()).toMatchObject({
+    tasks: [{ options: { burn_subtitle_mode: 'translated' } }],
+  })
+  reopened.dispose()
 })
 
 test('import srt from the path field with burning enabled', async () => {
@@ -86,7 +125,7 @@ test('task panel grows with the window and the divider can be dragged', async ()
   expect(Math.abs(x() - afterDrag)).toBeLessThan(3)
 })
 
-test('imports multiple subtitle files and deletes a collapsed task', async () => {
+test('confirms single and bulk task deletion', async () => {
   Workspace.configureTest(true)
   const other = new URL('./tests/fixtures/another.vtt', import.meta.url)
     .pathname
@@ -125,13 +164,20 @@ test('imports multiple subtitle files and deletes a collapsed task', async () =>
   expect(app.enabled('label:打开产物目录 another.vtt')).toBe(true)
   expect(app.shows('label:打开视频 another.vtt')).toBe(true)
   expect(app.enabled('label:打开视频 another.vtt')).toBe(false)
-  expect(app.shows('label:查看日志 another.vtt')).toBe(false)
+  expect(app.shows('label:查看进度 another.vtt')).toBe(false)
   expect(app.shows('校对工作台')).toBe(false)
   expect(app.count('text:已完成')).toBe(2)
   await app.hover('label:删除任务 another.vtt')
   await app.waitFor('text:删除任务')
+  app.onDialog(() => '取消')
+  await app.press('label:删除任务 another.vtt')
+  expect(app.count('text:已完成')).toBe(2)
+  app.onDialog(() => '仅删除任务')
   await app.press('label:删除任务 another.vtt')
   await app.waitUntil(() => app.count('text:已完成') === 1)
+  app.onDialog(() => '删除任务和产物')
+  await app.press('清理已结束')
+  await app.waitFor('暂无字幕任务')
 })
 
 test('subtitle import respects extract-only mode', async () => {
@@ -188,7 +234,7 @@ test('reuse transcript across subtitle and document workflows', async () => {
   expect(app.enabled('label:打开产物目录 sample.srt')).toBe(true)
   expect(app.shows('label:打开视频 sample.srt')).toBe(false)
   await app.press('sample.srt')
-  expect(app.shows('查看日志')).toBe(false)
+  expect(app.shows('查看进度')).toBe(false)
   await app.press(preview)
   await app.waitFor('文稿预览')
   await app.waitFor('text:/Hello from Native Shell/')
@@ -196,8 +242,8 @@ test('reuse transcript across subtitle and document workflows', async () => {
   await app.press('返回')
   await app.waitFor('文稿任务')
   await app.press('sample.srt')
-  await app.press('查看日志')
-  await app.waitFor('复制日志')
+  await app.press('查看进度')
+  await app.waitFor('复制进度')
   await app.press('复用到字幕')
   await app.waitUntil(() => app.shows('已复用识别结果创建字幕任务'), {
     timeout: 8000,
@@ -212,9 +258,9 @@ test('shows and copies task logs', async () => {
   await app.type('text:本地文件、字幕或视频链接', fixture)
   await app.press('开始')
   await app.waitUntil(() => app.shows('text:/已完成/'), { timeout: 8000 })
-  await app.press('查看日志')
+  await app.press('查看进度')
   await app.waitFor('text:/\\[success\\] 任务完成/', { timeout: 8000 })
-  await app.press('复制日志')
+  await app.press('复制进度')
   await app.waitFor('已复制到剪贴板')
   expect(app.clipboard()).toMatch(
     /\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \[success\] 任务完成/

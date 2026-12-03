@@ -1,8 +1,15 @@
 use std::{
+    cell::RefCell,
+    collections::HashMap,
     env,
     path::{Path, PathBuf},
     process::Command,
+    time::{Duration, Instant},
 };
+
+use serde_json::json;
+
+use super::diagnostics;
 
 pub fn common_bin_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
@@ -108,7 +115,141 @@ pub fn run_capture_cancellable(
     args: &[&str],
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(i32, String, String), String> {
-    use std::{io::Read, process::Stdio, thread, time::Duration};
+    if !diagnostics::active() {
+        return capture(program, args, cancelled);
+    }
+    let tool = known_tool(program);
+    let mut start = json!({ "tool": tool });
+    if !cancelled() {
+        if let Some(version) = tool_version(program, tool, cancelled) {
+            start["version"] = json!(version);
+        }
+    }
+    diagnostics::record("command.started", start);
+    let started = Instant::now();
+    let result = capture(program, args, cancelled);
+    let mut end = json!({ "tool": tool, "duration_ms": started.elapsed().as_millis() });
+    match &result {
+        Ok((code, stdout, stderr)) => {
+            end["exit_code"] = json!(code);
+            end["stdout_bytes"] = json!(stdout.len());
+            end["stderr_bytes"] = json!(stderr.len());
+            end["outcome"] = json!(if *code == 0 { "ok" } else { "failed" });
+            if *code != 0 {
+                end["stderr_summary"] = json!(stderr_summary(stderr));
+            }
+        }
+        Err(message) => {
+            end["outcome"] = json!(if message == "操作已取消" {
+                "cancelled"
+            } else {
+                "failed"
+            });
+            end["error_kind"] = json!(if message.starts_with("无法启动 ") {
+                "process_spawn"
+            } else if message == "操作已取消" {
+                "cancelled"
+            } else {
+                "process_io"
+            });
+        }
+    }
+    diagnostics::record("command.finished", end);
+    result
+}
+
+fn known_tool(program: &Path) -> &'static str {
+    match program.file_stem().and_then(|name| name.to_str()) {
+        Some("ffmpeg") => "ffmpeg",
+        Some("ffprobe") => "ffprobe",
+        Some("yt-dlp") => "yt-dlp",
+        Some("node") => "node",
+        Some("tar") => "tar",
+        Some("ego-browser") => "ego-browser",
+        Some("sherpa-onnx" | "sherpa-onnx-offline" | "sherpa-onnx-offline-sense-voice") => {
+            "sherpa-onnx"
+        }
+        _ => "external",
+    }
+}
+
+thread_local! {
+    static VERSIONS: RefCell<HashMap<PathBuf, Option<String>>> = RefCell::default();
+}
+
+fn tool_version(program: &Path, tool: &str, cancelled: &dyn Fn() -> bool) -> Option<String> {
+    let flag = match tool {
+        "ffmpeg" | "ffprobe" => "-version",
+        "yt-dlp" | "node" | "tar" | "ego-browser" | "sherpa-onnx" => "--version",
+        _ => return None,
+    };
+    VERSIONS.with_borrow_mut(|versions| {
+        versions
+            .entry(program.to_owned())
+            .or_insert_with(|| {
+                let started = Instant::now();
+                let (code, stdout, stderr) = capture(program, &[flag], &|| {
+                    cancelled() || started.elapsed() >= Duration::from_secs(2)
+                })
+                .ok()?;
+                if code != 0 {
+                    return None;
+                }
+                [stdout.as_str(), stderr.as_str()]
+                    .into_iter()
+                    .filter_map(|text| text.lines().next())
+                    .flat_map(str::split_whitespace)
+                    .map(|token| token.trim_start_matches('v'))
+                    .find(|token| {
+                        token.len() <= 32
+                            && token.contains('.')
+                            && token.split('.').all(|part| {
+                                !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())
+                            })
+                    })
+                    .map(str::to_owned)
+            })
+            .clone()
+    })
+}
+
+fn stderr_summary(stderr: &str) -> &'static str {
+    // 工具常把路径、签名 URL 或字幕文本写入 stderr，只导出已知错误类别。
+    let lower = stderr.to_ascii_lowercase();
+    for (needle, summary) in [
+        ("permission denied", "权限不足"),
+        ("operation not permitted", "操作受限"),
+        ("no space left", "磁盘空间不足"),
+        ("no such file or directory", "文件不存在"),
+        ("no such filter", "滤镜不可用"),
+        ("unknown encoder", "编码器不可用"),
+        ("invalid data found", "媒体数据无效"),
+        ("does not contain any stream", "缺少媒体流"),
+        ("matches no streams", "找不到指定的媒体流"),
+        ("http error 403", "HTTP 403"),
+        ("http error 429", "HTTP 429"),
+        ("sign in", "需要登录验证"),
+        ("timed out", "连接超时"),
+        ("connection refused", "连接被拒绝"),
+        ("out of memory", "内存不足"),
+    ] {
+        if lower.contains(needle) {
+            return summary;
+        }
+    }
+    if stderr.trim().is_empty() {
+        "无错误输出"
+    } else {
+        "未识别的工具错误"
+    }
+}
+
+fn capture(
+    program: &Path,
+    args: &[&str],
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(i32, String, String), String> {
+    use std::{io::Read, process::Stdio, thread};
     if cancelled() {
         return Err("操作已取消".into());
     }

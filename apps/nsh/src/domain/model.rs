@@ -160,6 +160,25 @@ pub enum SubtitleOutputLocation {
     SourceDirectory,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubtitleFormat {
+    #[default]
+    Srt,
+    Vtt,
+    Txt,
+}
+
+impl SubtitleFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Srt => "srt",
+            Self::Vtt => "vtt",
+            Self::Txt => "txt",
+        }
+    }
+}
+
 impl SubtitleOutputLocation {
     pub fn parse(value: &str) -> Self {
         if value == "source-directory" {
@@ -255,6 +274,8 @@ pub struct TaskRuntimeOptions {
     pub burn_subtitles: bool,
     pub burn_subtitle_mode: SubtitleBurnMode,
     pub subtitle_processing_mode: SubtitleProcessingMode,
+    #[serde(default)]
+    pub output_format: SubtitleFormat,
     pub subtitle_output_location: SubtitleOutputLocation,
     pub polish_transcript: bool,
     pub original_subtitle_color: String,
@@ -272,6 +293,21 @@ pub struct TaskOutputArtifacts {
     pub burned_video: Option<String>,
     pub polished_markdown: Option<String>,
     pub output_directory: String,
+}
+
+impl TaskOutputArtifacts {
+    pub fn files(&self) -> impl Iterator<Item = &str> {
+        [
+            self.original_subtitle.as_deref(),
+            self.translated_subtitle.as_deref(),
+            self.bilingual_subtitle.as_deref(),
+            self.bilingual_ass.as_deref(),
+            self.burned_video.as_deref(),
+            self.polished_markdown.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

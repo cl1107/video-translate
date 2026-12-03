@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::model::{
-    GlossaryEntry, ModelThinking, SubtitleBurnMode, SubtitleOutputLocation, SubtitleProcessingMode,
-    TaskRuntimeOptions,
+    GlossaryEntry, ModelThinking, SubtitleBurnMode, SubtitleFormat, SubtitleOutputLocation,
+    SubtitleProcessingMode, TaskRuntimeOptions,
 };
 
 pub const DEFAULT_ASR_ENGINE: &str = "sensevoice";
@@ -44,7 +44,8 @@ pub struct AppSettings {
     pub polish_model: String,
     pub source_language: String,
     pub target_language: String,
-    pub output_format: String,
+    #[serde(default)]
+    pub output_format: SubtitleFormat,
     pub subtitle_output_location: SubtitleOutputLocation,
     pub polish_transcript: bool,
     pub glossary: Vec<GlossaryEntry>,
@@ -56,6 +57,8 @@ pub struct AppSettings {
     pub mock_llm: bool,
     #[serde(default)]
     pub onboarding_completed: bool,
+    #[serde(default)]
+    pub developer_mode: bool,
 }
 
 pub static DEFAULT_APP_SETTINGS: std::sync::LazyLock<AppSettings> =
@@ -78,7 +81,7 @@ pub static DEFAULT_APP_SETTINGS: std::sync::LazyLock<AppSettings> =
         polish_model: String::new(),
         source_language: "auto".to_string(),
         target_language: "zh".to_string(),
-        output_format: "srt".to_string(),
+        output_format: SubtitleFormat::Srt,
         subtitle_output_location: SubtitleOutputLocation::OutputSubdirectory,
         polish_transcript: true,
         glossary: Vec::new(),
@@ -89,6 +92,7 @@ pub static DEFAULT_APP_SETTINGS: std::sync::LazyLock<AppSettings> =
         mock_asr: false,
         mock_llm: false,
         onboarding_completed: false,
+        developer_mode: false,
     });
 
 impl Default for AppSettings {
@@ -175,6 +179,7 @@ impl AppSettings {
             burn_subtitles: burn,
             burn_subtitle_mode: burn_mode,
             subtitle_processing_mode: processing,
+            output_format: self.output_format,
             subtitle_output_location: self.subtitle_output_location,
             polish_transcript: self.polish_transcript,
             original_subtitle_color: self.original_subtitle_color.clone(),

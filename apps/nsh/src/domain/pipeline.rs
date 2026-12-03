@@ -8,6 +8,7 @@ use super::{
     asr::{Transcriber, select_transcriber},
     checkpoint::{self, PipelineCheckpoint},
     db::append_log,
+    diagnostics,
     download::{download_url_with_cancel, looks_like_url},
     ffmpeg::Ffmpeg,
     llm::{
@@ -15,14 +16,15 @@ use super::{
         polish_translation_system, translate_system,
     },
     model::{
-        ModelThinking, Segment, SubtitleBurnMode, SubtitleProcessingMode, TaskKind,
+        ModelThinking, Segment, SubtitleBurnMode, SubtitleFormat, SubtitleProcessingMode, TaskKind,
         TaskOutputArtifacts, TaskStatus, TranslationStatus, TranslationTask, VideoFile, new_id,
         now,
     },
     paths::{resolve_output_dir, unique_path, work_dir},
     settings::AppSettings,
     srt::{
-        Track, cues_from_segments, generate_ass, generate_srt, parse_subtitle, segments_from_cues,
+        Track, cues_from_segments, generate_ass, generate_srt, generate_vtt, parse_subtitle,
+        segments_from_cues,
     },
 };
 
@@ -74,6 +76,11 @@ fn log_details(task: &mut TranslationTask, level: &str, message: &str, details: 
 }
 
 fn set_status(task: &mut TranslationTask, status: TaskStatus, progress: f64) {
+    if diagnostics::active() && task.status != status {
+        diagnostics::record("task.stage", serde_json::json!({
+            "from": task.status, "to": status, "progress": progress,
+        }));
+    }
     task.status = status;
     task.progress = progress;
     task.updated_at = now();
@@ -374,6 +381,57 @@ impl Runtime {
     }
 }
 
+/// 在本次运行的诊断上下文中检查工具并执行任务。
+pub fn run_configured_task(
+    task: TranslationTask,
+    settings: &AppSettings,
+    translate_key: &str,
+    polish_key: &str,
+    abort: &AbortFlag,
+    hooks: &mut PipelineHooks,
+) -> TranslationTask {
+    let id = task.id.clone();
+    diagnostics::with_task(&id, settings.developer_mode, || {
+        let started = std::time::Instant::now();
+        if diagnostics::active() {
+            diagnostics::record("task.started", serde_json::json!({
+                "app_version": env!("CARGO_PKG_VERSION"),
+                "os": std::env::consts::OS,
+                "arch": std::env::consts::ARCH,
+                "kind": task.kind,
+                "online": task.source_url.is_some(),
+                "processing": task.options.subtitle_processing_mode,
+                "burn_subtitles": task.options.burn_subtitles,
+                "existing_segments": task.segments.len(),
+                "mock_asr": settings.mock_asr || std::env::var("VIDEO_TRANSLATE_MOCK_ASR").as_deref() == Ok("1"),
+                "mock_llm": settings.mock_llm || std::env::var("VIDEO_TRANSLATE_MOCK_LLM").as_deref() == Ok("1"),
+            }));
+        }
+        let runtime = Runtime::for_task(settings, &task, translate_key, polish_key);
+        let mut task = run_task(task, &runtime, abort, hooks);
+        if diagnostics::active() {
+            diagnostics::record("task.finished", serde_json::json!({
+                "status": task.status,
+                "segments": task.segments.len(),
+                "elapsed_ms": started.elapsed().as_millis() as u64,
+            }));
+        }
+        if let Some(error) = diagnostics::take_error() {
+            log_task(&mut task, "warn", &format!("开发者诊断记录不完整：{error}"));
+            hooks.emit(&task);
+        }
+        task
+    })
+}
+
+fn record_part(operation: &str, index: usize, total: usize) {
+    if diagnostics::active() {
+        diagnostics::record("task.part", serde_json::json!({
+            "operation": operation, "part": index + 1, "total": total,
+        }));
+    }
+}
+
 pub fn run_task(
     mut task: TranslationTask,
     runtime: &Runtime,
@@ -665,6 +723,7 @@ fn run_inner(
         hooks.emit(task);
         for (index, input) in inputs.iter().enumerate().skip(cp.document_parts.len()) {
             check_abort(abort)?;
+            record_part("document", index, inputs.len());
             cp.document_parts
                 .push(complete_document_part(runtime, task, input).map_err(|err| {
                     format!("整理文稿第 {}/{} 部分失败：{err}", index + 1, inputs.len())
@@ -714,6 +773,7 @@ fn run_inner(
                 let total = task.segments.len();
                 for (index, segment) in task.segments.iter_mut().enumerate() {
                     check_abort(abort)?;
+                    record_part("polish_source", index, total);
                     let polished = completer
                         .complete_with_model(
                             &task.options.polish_model,
@@ -784,6 +844,7 @@ fn run_inner(
                 check_abort(abort)?;
                 let input = segment.translate_input().to_string();
                 let user = super::llm::translate_user(&input, &task.options.glossary);
+                record_part("translate", index, total);
                 let translated = completer
                     .complete(&system, &user)
                     .map_err(|err| format!("翻译第 {}/{total} 段失败：{err}", index + 1))?;
@@ -818,31 +879,26 @@ fn run_inner(
         } else {
             task.options.burn_subtitle_mode
         };
-        let sub = match burn_mode {
-            SubtitleBurnMode::Original => task
-                .output_artifacts
-                .as_ref()
-                .and_then(|a| a.original_subtitle.clone()),
-            SubtitleBurnMode::Translated => task
-                .output_artifacts
-                .as_ref()
-                .and_then(|a| a.translated_subtitle.clone())
-                .or_else(|| {
-                    task.output_artifacts
-                        .as_ref()
-                        .and_then(|a| a.original_subtitle.clone())
-                }),
-            SubtitleBurnMode::Bilingual => task
-                .output_artifacts
-                .as_ref()
-                .and_then(|a| a.bilingual_ass.clone())
-                .or_else(|| {
-                    task.output_artifacts
-                        .as_ref()
-                        .and_then(|a| a.bilingual_subtitle.clone())
-                }),
-        }
-        .ok_or("没有可烧录的字幕文件")?;
+        let track = match burn_mode {
+            SubtitleBurnMode::Original => Track::Original,
+            SubtitleBurnMode::Translated => Track::Translated,
+            SubtitleBurnMode::Bilingual => Track::Bilingual,
+        };
+        let sub = tempfile::Builder::new()
+            .prefix("vt-burn-")
+            .suffix(".ass")
+            .tempfile()
+            .map_err(|err| format!("创建烧录字幕文件失败：{err}"))?;
+        fs::write(
+            sub.path(),
+            generate_ass(
+                &task.segments,
+                track,
+                &task.options.original_subtitle_color,
+                &task.options.translated_subtitle_color,
+            ),
+        )
+        .map_err(|err| format!("写入烧录字幕失败：{err}"))?;
         set_status(task, TaskStatus::BurningSubtitles, 95.0);
 
         let output_dir = PathBuf::from(
@@ -860,7 +916,8 @@ fn run_inner(
                 .unwrap_or("video")
         )));
         let details = format!(
-            "模式：{burn_mode:?}\n字幕：{sub}\n输出：{}",
+            "模式：{burn_mode:?}\n字幕：{}\n输出：{}",
+            sub.path().display(),
             burned.display()
         );
         log_details(task, "info", "烧录硬字幕", details);
@@ -868,7 +925,7 @@ fn run_inner(
         check_abort(abort)?;
         let path = ffmpeg.burn_subtitles_with_cancel(
             Path::new(&task.video_file.path),
-            Path::new(&sub),
+            sub.path(),
             &burned,
             &|| abort.is_cancelled(),
         )?;
@@ -945,6 +1002,7 @@ fn polish_translated_subtitles(
                 None
             }
             (_, Some(translated)) => {
+                record_part("polish_translation", index, total);
                 let result = completer
                     .complete_with_model(&task.options.polish_model, &system, translated)
                     .map_err(|err| format!("润色译文第 {}/{total} 段失败：{err}", index + 1))?;
@@ -1007,6 +1065,29 @@ fn complete_document_part(
     completer.complete_with_model(&task.options.polish_model, document_system(), input)
 }
 
+fn write_subtitle_track(
+    task: &TranslationTask,
+    dir: &Path,
+    stem: &str,
+    suffix: &str,
+    track: Track,
+) -> Result<String, String> {
+    let format = task.options.output_format;
+    let path = unique_path(dir.join(format!("{stem}.{suffix}.{}", format.extension())));
+    let cues = cues_from_segments(&task.segments, track);
+    let content = match format {
+        SubtitleFormat::Srt => generate_srt(&cues),
+        SubtitleFormat::Vtt => generate_vtt(&cues),
+        SubtitleFormat::Txt => cues
+            .into_iter()
+            .map(|cue| cue.text)
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+    };
+    fs::write(&path, content).map_err(|err| err.to_string())?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 fn write_subtitle_artifacts(task: &mut TranslationTask) -> Result<(), String> {
     let source = PathBuf::from(&task.video_file.path);
     let dir = resolve_output_dir(&source, task.options.subtitle_output_location);
@@ -1020,14 +1101,9 @@ fn write_subtitle_artifacts(task: &mut TranslationTask) -> Result<(), String> {
         .as_deref()
         .filter(|s| *s != "auto" && !s.is_empty())
         .unwrap_or("und");
-    let original = unique_path(dir.join(format!("{stem}.{lang}.srt")));
-    fs::write(
-        &original,
-        generate_srt(&cues_from_segments(&task.segments, Track::Original)),
-    )
-    .map_err(|err| err.to_string())?;
+    let original = write_subtitle_track(task, &dir, stem, lang, Track::Original)?;
     let mut artifacts = TaskOutputArtifacts {
-        original_subtitle: Some(original.to_string_lossy().into_owned()),
+        original_subtitle: Some(original),
         translated_subtitle: None,
         bilingual_subtitle: None,
         bilingual_ass: None,
@@ -1036,30 +1112,22 @@ fn write_subtitle_artifacts(task: &mut TranslationTask) -> Result<(), String> {
         output_directory: dir.to_string_lossy().into_owned(),
     };
     if task.options.subtitle_processing_mode == SubtitleProcessingMode::Translate {
-        let translated = unique_path(dir.join(format!("{stem}.{}.srt", task.target_language)));
-        fs::write(
-            &translated,
-            generate_srt(&cues_from_segments(&task.segments, Track::Translated)),
-        )
-        .map_err(|err| err.to_string())?;
-        let bilingual = unique_path(dir.join(format!("{stem}.bilingual.srt")));
-        fs::write(
-            &bilingual,
-            generate_srt(&cues_from_segments(&task.segments, Track::Bilingual)),
-        )
-        .map_err(|err| err.to_string())?;
+        let translated =
+            write_subtitle_track(task, &dir, stem, &task.target_language, Track::Translated)?;
+        let bilingual = write_subtitle_track(task, &dir, stem, "bilingual", Track::Bilingual)?;
         let ass = unique_path(dir.join(format!("{stem}.bilingual.ass")));
         fs::write(
             &ass,
             generate_ass(
-                &cues_from_segments(&task.segments, Track::Bilingual),
+                &task.segments,
+                Track::Bilingual,
                 &task.options.original_subtitle_color,
                 &task.options.translated_subtitle_color,
             ),
         )
         .map_err(|err| err.to_string())?;
-        artifacts.translated_subtitle = Some(translated.to_string_lossy().into_owned());
-        artifacts.bilingual_subtitle = Some(bilingual.to_string_lossy().into_owned());
+        artifacts.translated_subtitle = Some(translated);
+        artifacts.bilingual_subtitle = Some(bilingual);
         artifacts.bilingual_ass = Some(ass.to_string_lossy().into_owned());
     }
     task.output_artifacts = Some(artifacts);
@@ -1148,6 +1216,52 @@ mod tests {
     use super::*;
     use crate::domain::asr::MockTranscriber;
     use tempfile::tempdir;
+
+    #[test]
+    fn exports_selected_subtitle_format_and_ass_colors() {
+        let dir = tempdir().unwrap();
+        let source = dir.path().join("input.srt");
+        let srt = "1\n00:00:01,000 --> 00:00:02,000\nHello\n";
+        fs::write(&source, srt).unwrap();
+        for (format, expected) in [
+            (SubtitleFormat::Srt, srt),
+            (
+                SubtitleFormat::Vtt,
+                "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello\n",
+            ),
+            (SubtitleFormat::Txt, "Hello"),
+        ] {
+            let settings = AppSettings {
+                output_format: format,
+                original_subtitle_color: "#123456".into(),
+                ..AppSettings::default()
+            };
+            let mut task = create_task_from_input(
+                source.to_str().unwrap(),
+                TaskKind::Subtitle,
+                &settings,
+                SubtitleProcessingMode::Translate,
+                false,
+                SubtitleBurnMode::Bilingual,
+            )
+            .unwrap();
+            task.segments = segments_from_cues(&task.id, &parse_subtitle(srt, Some("srt")));
+            task.segments[0].translated_text = Some("你好".into());
+            regenerate_subtitles(&mut task).unwrap();
+            let artifacts = task.output_artifacts.unwrap();
+            let original = artifacts.original_subtitle.unwrap();
+            assert_eq!(Path::new(&original).extension().unwrap(), format.extension());
+            assert_eq!(fs::read_to_string(original).unwrap(), expected);
+            assert!(
+                fs::read_to_string(artifacts.translated_subtitle.unwrap())
+                    .unwrap()
+                    .contains("你好")
+            );
+            let ass = fs::read_to_string(artifacts.bilingual_ass.unwrap()).unwrap();
+            assert!(ass.contains("&H00563412"));
+            assert!(ass.contains("你好"));
+        }
+    }
 
     #[test]
     fn import_srt_extract_only() {

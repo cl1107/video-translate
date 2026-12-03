@@ -3,6 +3,7 @@
 export type TaskKind = 'subtitle' | 'document'
 export type Panel = 'add' | 'settings'
 export type ProcessingMode = 'translate' | 'extract'
+export type SubtitleBurnMode = 'bilingual' | 'translated' | 'original'
 export type SubtitleOutputLocation = 'output-subdirectory' | 'source-directory'
 
 export type TaskStatus =
@@ -58,6 +59,8 @@ export interface LlmServiceConfig {
   polish_thinking: ModelThinking
 }
 
+export type SubtitleFormat = 'srt' | 'vtt' | 'txt'
+
 export interface AppSettings {
   asr_engine: string
   llm_services: LlmServiceConfig[]
@@ -69,7 +72,7 @@ export interface AppSettings {
   polish_model: string
   source_language: string
   target_language: string
-  output_format: string
+  output_format: SubtitleFormat
   subtitle_output_location: SubtitleOutputLocation
   polish_transcript: boolean
   glossary: GlossaryEntry[]
@@ -94,8 +97,9 @@ export interface TaskRuntimeOptions {
   glossary: GlossaryEntry[]
   asr_engine: string
   burn_subtitles: boolean
-  burn_subtitle_mode: string
+  burn_subtitle_mode: SubtitleBurnMode
   subtitle_processing_mode: ProcessingMode
+  output_format: SubtitleFormat
   subtitle_output_location: SubtitleOutputLocation
   polish_transcript: boolean
   original_subtitle_color: string
@@ -185,6 +189,7 @@ export interface Snapshot {
   path_draft: string
   processing: ProcessingMode
   burn: boolean
+  burn_mode: SubtitleBurnMode
   message: string
   selected_id?: string | null
   api_key: string

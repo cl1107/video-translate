@@ -11,12 +11,14 @@ use std::{
     time::Duration,
 };
 
-use nsh_core::file_dialog::{FileFilter, OpenDialog};
+use nsh_core::file_dialog::{FileFilter, OpenDialog, SaveDialog};
 use nsh_core::prelude::*;
 use serde::Serialize;
 
+use crate::maintenance::{self, AppUpdate, TemporaryCache};
 use crate::domain::{
     db::{Database, append_log},
+    diagnostics,
     model::{
         Segment, SubtitleBurnMode, SubtitleProcessingMode, TaskKind, TaskStatus, TranslationTask,
     },
@@ -24,7 +26,7 @@ use crate::domain::{
     pipeline::{
         AbortFlag, PipelineHooks, Runtime, can_reuse_transcript, create_reused_task,
         create_task_from_input, is_subtitle_file, regenerate_subtitles, retranslate_segment,
-        run_task,
+        run_configured_task,
     },
     settings::{AppSettings, LEGACY_LLM_SERVICE_ID, parse_settings_json},
     system_check::{self, CheckResult},
@@ -61,6 +63,7 @@ struct AppState {
     path_draft: String,
     processing: SubtitleProcessingMode,
     burn: bool,
+    burn_mode: SubtitleBurnMode,
     message: String,
     checks: Vec<CheckResult>,
     api_keys: HashMap<String, String>,
@@ -98,6 +101,7 @@ impl AppState {
             path_draft: String::new(),
             processing: SubtitleProcessingMode::Translate,
             burn: true,
+            burn_mode: SubtitleBurnMode::Bilingual,
             message: load_error,
             checks: Vec::new(),
             api_keys: load_api_keys(),
@@ -120,6 +124,7 @@ struct Snapshot {
     path_draft: String,
     processing: String,
     burn: bool,
+    burn_mode: SubtitleBurnMode,
     message: String,
     selected_id: Option<String>,
     api_key: String,
@@ -146,6 +151,7 @@ fn build_snapshot(state: &Mutex<AppState>) -> nsh_core::JsonValue {
         path_draft: ws.path_draft.clone(),
         processing: ws.processing.as_str().to_owned(),
         burn: ws.burn,
+        burn_mode: ws.burn_mode,
         message: ws.message.clone(),
         selected_id: ws.selected.clone(),
         api_key,
@@ -267,6 +273,51 @@ fn persist(task: &TranslationTask) -> Result<(), String> {
     Database::open_default()?.upsert_task(task)
 }
 
+fn export_diagnostics_file(id: &str, destination: &Path) -> Result<(), String> {
+    use std::io::Write;
+    let source = diagnostics::path(id)?;
+    if destination.canonicalize().ok().is_some_and(|path| source.canonicalize().ok().as_ref() == Some(&path)) {
+        return Err("请选择诊断日志以外的位置".into());
+    }
+    let text = diagnostics::read(id)?;
+    let directory = destination.parent().ok_or("缺少导出目录")?;
+    let mut file = tempfile::NamedTempFile::new_in(directory).map_err(|err| err.to_string())?;
+    file.write_all(text.as_bytes()).map_err(|err| err.to_string())?;
+    file.persist(destination).map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+fn remove_task_artifacts(tasks: &[TranslationTask], id: &str) -> Result<(), String> {
+    let Some(artifacts) = tasks
+        .iter()
+        .find(|task| task.id == id)
+        .and_then(|task| task.output_artifacts.as_ref())
+    else {
+        return Ok(());
+    };
+    let sources = tasks.iter().map(|task| task.video_file.path.as_str());
+    let other_outputs = tasks
+        .iter()
+        .filter(|task| task.id != id)
+        .filter_map(|task| task.output_artifacts.as_ref())
+        .flat_map(|artifacts| artifacts.files());
+    let protected: HashSet<_> = sources
+        .chain(other_outputs)
+        .filter_map(|path| fs::canonicalize(path).ok())
+        .collect();
+    for file in artifacts.files().map(Path::new) {
+        if fs::canonicalize(file).is_ok_and(|path| protected.contains(&path)) {
+            continue;
+        }
+        match fs::remove_file(file) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(format!("无法删除产物 {}: {err}", file.display())),
+        }
+    }
+    Ok(())
+}
+
 fn run_pipeline_now(
     task: TranslationTask,
     settings: AppSettings,
@@ -274,11 +325,10 @@ fn run_pipeline_now(
     flag: Arc<AbortFlag>,
     on_event: impl Fn(TranslationTask) + Send + 'static,
 ) -> Result<TranslationTask, String> {
-    let runtime = Runtime::for_task(&settings, &task, &api_keys.0, &api_keys.1);
     let mut hooks = PipelineHooks {
         on_event: Box::new(move |event| on_event(event.task)),
     };
-    Ok(run_task(task, &runtime, flag.as_ref(), &mut hooks))
+    Ok(run_configured_task(task, &settings, &api_keys.0, &api_keys.1, flag.as_ref(), &mut hooks))
 }
 
 fn configure_test_env(onboarding_completed: bool) -> String {
@@ -402,6 +452,12 @@ impl Workspace {
         self.notify();
     }
 
+    /// 设置新建翻译任务的硬字幕内容。
+    pub fn set_burn_mode(&self, mode: String) {
+        self.state.lock().expect("workspace").burn_mode = SubtitleBurnMode::parse(&mode);
+        self.notify();
+    }
+
     /// 覆盖保存设置。
     pub fn update_settings(&self, value: nsh_core::JsonValue) {
         match serde_json::from_value::<AppSettings>(value) {
@@ -411,6 +467,84 @@ impl Workspace {
                 self.notify();
             }
         }
+    }
+
+    /// 检查 GitHub 上是否有更新的正式版本。
+    pub async fn check_update() -> Result<Option<AppUpdate>, String> {
+        blocking(maintenance::check_update)
+            .await
+            .map_err(|err| err.to_string())?
+    }
+
+    /// 统计可清理的任务临时文件。
+    pub async fn temporary_cache(this: Instance<Self>, clear: bool) -> Result<TemporaryCache, String> {
+        let running = this.with(|ws| ws.aborts.lock().expect("aborts").keys().cloned().collect());
+        blocking(move || maintenance::temporary_cache(running, clear))
+            .await
+            .map_err(|err| err.to_string())?
+    }
+
+    /// 恢复默认设置，清除模型服务凭证，并重新打开环境引导。
+    pub fn reset_settings(&self) -> Result<(), String> {
+        let defaults = AppSettings::default().with_model_routes();
+        persist_settings(&defaults)?;
+        let remove_keys = match fs::remove_file(paths::secrets_path()) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+            _ => Ok(()),
+        };
+        {
+            let mut state = self.state.lock().expect("workspace");
+            state.settings = defaults;
+            if remove_keys.is_ok() {
+                state.api_keys.clear();
+                state.panel = Panel::Add;
+                state.onboarding_open = true;
+            }
+        }
+        self.notify();
+        remove_keys.map_err(|err| format!("应用设置已重置，清除 API Key 失败：{err}"))
+    }
+
+    /// 开启或关闭后续任务运行的诊断记录。
+    pub fn set_developer_mode(&self, enabled: bool) {
+        let mut settings = self.settings();
+        settings.developer_mode = enabled;
+        self.write_settings(settings);
+    }
+
+    /// 该任务是否已有诊断日志。
+    pub fn has_diagnostics(&self, id: String) -> bool {
+        diagnostics::path(&id).is_ok_and(|path| path.is_file())
+    }
+
+    /// 读取该任务的诊断日志；失败时记下提示并返回空字符串。
+    pub fn read_diagnostics(&self, id: String) -> String {
+        match diagnostics::read(&id) {
+            Ok(text) => text,
+            Err(error) => {
+                self.set_message_inner(format!("读取诊断日志失败：{error}"));
+                self.notify();
+                String::new()
+            }
+        }
+    }
+
+    /// 把该任务的诊断日志导出到用户选择的位置。
+    pub async fn export_diagnostics(this: Instance<Self>, id: String) {
+        let dialog = SaveDialog::new()
+            .title("导出诊断日志")
+            .file_name(format!("task-{id}.jsonl"))
+            .filter(FileFilter::new("JSON Lines", ["jsonl"]));
+        let result = match pick_save_path(dialog).await {
+            Ok(None) => return,
+            Ok(Some(path)) => export_diagnostics_file(&id, &path)
+                .map(|()| format!("已导出诊断日志到 {}", path.display())),
+            Err(error) => Err(error),
+        };
+        this.with(|ws| {
+            ws.set_message_inner(result.unwrap_or_else(|err| format!("导出诊断日志失败：{err}")));
+            ws.notify();
+        });
     }
 
     /// 当前选中服务的 API Key。
@@ -668,38 +802,82 @@ impl Workspace {
     }
 
     /// 删除任务。
-    pub fn delete_task(&self, id: String) {
-        if let Err(err) = Database::open_default().and_then(|db| db.delete_task(&id)) {
+    pub async fn delete_task(this: Instance<Self>, id: String, delete_artifacts: bool) {
+        {
+            let mut waiting = false;
+            while this.with(|ws| {
+                let flag = ws.aborts.lock().expect("aborts").get(&id).cloned();
+                let Some(flag) = flag else {
+                    return false;
+                };
+                flag.cancel();
+                if !waiting {
+                    ws.paused.lock().expect("paused").remove(&id);
+                    ws.set_message_inner("正在停止并删除任务".into());
+                    ws.notify();
+                }
+                true
+            }) {
+                waiting = true;
+                timer(Duration::from_millis(80)).await;
+            }
+            if waiting {
+                this.with(|ws| {
+                    let mut ws = ws.state.lock().expect("workspace");
+                    if ws.message == "正在停止并删除任务" {
+                        ws.message.clear();
+                    }
+                });
+            }
+        }
+        this.with(|ws| ws.remove_task(&id, delete_artifacts));
+    }
+
+    /// 清理指定工作流中已结束的任务。
+    pub async fn delete_finished(this: Instance<Self>, kind: String, delete_artifacts: bool) {
+        let kind = TaskKind::parse(&kind);
+        let ids: Vec<String> = this.with(|ws| {
+            ws.state
+                .lock()
+                .expect("workspace")
+                .tasks
+                .iter()
+                .filter(|task| task.kind == kind && task.status.is_bulk_deletable())
+                .map(|task| task.id.clone())
+                .collect()
+        });
+        for id in ids {
+            Workspace::delete_task(this.clone(), id, delete_artifacts).await;
+        }
+    }
+
+    fn remove_task(&self, id: &str, delete_artifacts: bool) {
+        let result = Database::open_default().and_then(|db| {
+            if delete_artifacts {
+                let ws = self.state.lock().expect("workspace");
+                remove_task_artifacts(&ws.tasks, id)?;
+            }
+            diagnostics::remove(id)?;
+            db.delete_task(id)
+        });
+        if let Err(err) = result {
             self.set_message_inner(format!("删除任务失败: {err}"));
             self.notify();
             return;
         }
-        self.deleted.lock().expect("deleted").insert(id.clone());
-        self.paused.lock().expect("paused").remove(&id);
-        if let Some(flag) = self.aborts.lock().expect("aborts").get(&id) {
+        self.deleted.lock().expect("deleted").insert(id.to_owned());
+        self.paused.lock().expect("paused").remove(id);
+        if let Some(flag) = self.aborts.lock().expect("aborts").get(id) {
             flag.cancel();
         }
         {
             let mut ws = self.state.lock().expect("workspace");
             ws.tasks.retain(|task| task.id != id);
-            if ws.selected.as_deref() == Some(id.as_str()) {
+            if ws.selected.as_deref() == Some(id) {
                 ws.selected = None;
             }
         }
         self.notify();
-    }
-
-    /// 清理当前工作流中已结束的任务。
-    pub fn delete_finished(&self) {
-        let ids: Vec<String> = self
-            .visible_tasks()
-            .into_iter()
-            .filter(|task| task.status.is_bulk_deletable())
-            .map(|task| task.id)
-            .collect();
-        for id in ids {
-            self.delete_task(id);
-        }
     }
 
     /// 复用识别结果。
@@ -1261,7 +1439,7 @@ impl Workspace {
         from_draft: bool,
     ) {
         let ids = this.with(|ws| {
-            let (kind, settings, processing, burn) = {
+            let (kind, settings, processing, burn, burn_mode) = {
                 let state = ws.state.lock().expect("workspace");
                 (
                     if import_subtitles {
@@ -1272,6 +1450,10 @@ impl Workspace {
                     state.settings.clone(),
                     state.processing,
                     state.burn && !import_subtitles,
+                    match state.processing {
+                        SubtitleProcessingMode::Extract => SubtitleBurnMode::Original,
+                        SubtitleProcessingMode::Translate => state.burn_mode,
+                    },
                 )
             };
             let mut ids = Vec::new();
@@ -1287,7 +1469,7 @@ impl Workspace {
                     &settings,
                     processing,
                     burn,
-                    SubtitleBurnMode::Bilingual,
+                    burn_mode,
                 ) {
                     Ok(task) => {
                         let id = task.id.clone();
@@ -1344,12 +1526,10 @@ impl Workspace {
         {
             service.llm_base_url = next.llm_base_url.clone();
         }
-        let result = paths::ensure_dir(&paths::data_dir())
-            .map_err(|e| e.to_string())
-            .and_then(|_| serde_json::to_vec_pretty(&next).map_err(|e| e.to_string()))
-            .and_then(|raw| fs::write(settings_path(), raw).map_err(|e| e.to_string()));
-        if let Err(err) = result {
+        if let Err(err) = persist_settings(&next) {
             self.set_message_inner(format!("保存设置失败: {err}"));
+            self.notify();
+            return;
         }
         self.state.lock().expect("workspace").settings = next;
         self.notify();
@@ -1418,15 +1598,6 @@ impl Workspace {
             _ => translate_key.clone(),
         };
         (translate_key, polish_key)
-    }
-
-    fn visible_tasks(&self) -> Vec<TranslationTask> {
-        let ws = self.state.lock().expect("workspace");
-        ws.tasks
-            .iter()
-            .filter(|task| task.kind == ws.kind)
-            .cloned()
-            .collect()
     }
 
     fn upsert_task(&self, mut task: TranslationTask) {
@@ -1500,6 +1671,19 @@ impl Workspace {
     }
 }
 
+fn persist_settings(settings: &AppSettings) -> Result<(), String> {
+    use std::io::Write;
+
+    let path = settings_path();
+    let directory = paths::data_dir();
+    let encoded = serde_json::to_vec_pretty(settings).map_err(|err| err.to_string())?;
+    paths::ensure_dir(&directory).map_err(|err| err.to_string())?;
+    let mut temporary = tempfile::NamedTempFile::new_in(directory).map_err(|err| err.to_string())?;
+    temporary.write_all(&encoded).map_err(|err| err.to_string())?;
+    temporary.persist(path).map_err(|err| err.to_string())?;
+    Ok(())
+}
+
 fn load_api_keys() -> HashMap<String, String> {
     let Ok(raw) = fs::read_to_string(paths::secrets_path()) else {
         return HashMap::new();
@@ -1520,4 +1704,56 @@ fn load_api_keys() -> HashMap<String, String> {
             )])
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::model::TaskOutputArtifacts;
+
+    #[test]
+    fn removes_only_recorded_outputs_that_other_tasks_do_not_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let write_file = |name| {
+            let path = dir.path().join(name);
+            fs::write(&path, "test").unwrap();
+            path.to_str().unwrap().to_owned()
+        };
+        let source = write_file("source.srt");
+        let output = write_file("translated.srt");
+        let shared = write_file("bilingual.srt");
+        let unrelated = write_file("unrelated.ass");
+        let mut task = create_task_from_input(
+            &source,
+            TaskKind::Subtitle,
+            &AppSettings::default(),
+            SubtitleProcessingMode::Translate,
+            false,
+            SubtitleBurnMode::Bilingual,
+        )
+        .unwrap();
+        task.output_artifacts = Some(TaskOutputArtifacts {
+            original_subtitle: Some(source.clone()),
+            translated_subtitle: Some(output.clone()),
+            bilingual_subtitle: Some(shared.clone()),
+            output_directory: dir.path().to_str().unwrap().to_owned(),
+            ..TaskOutputArtifacts::default()
+        });
+        let mut other = task.clone();
+        other.id = "other-task".into();
+        other.output_artifacts = Some(TaskOutputArtifacts {
+            bilingual_subtitle: Some(shared.clone()),
+            ..TaskOutputArtifacts::default()
+        });
+        let id = task.id.clone();
+        let tasks = [task, other];
+
+        remove_task_artifacts(&tasks, &id).unwrap();
+        remove_task_artifacts(&tasks, &id).unwrap();
+
+        assert!(!Path::new(&output).exists());
+        for path in [&source, &shared, &unrelated] {
+            assert!(Path::new(path).is_file());
+        }
+    }
 }

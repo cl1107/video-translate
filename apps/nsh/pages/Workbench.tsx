@@ -9,6 +9,7 @@ import {
   windowSize,
 } from 'nsh'
 import {
+  AlertDialog,
   Button,
   NavPage,
   ResizablePanel,
@@ -25,6 +26,7 @@ import {
   Icon,
   Logo,
   NavButton,
+  OptionField,
   OutlineButton,
   PrimaryButton,
   SectionCard,
@@ -41,6 +43,7 @@ import {
   canReuseTask,
   formatStamp,
   isRunning,
+  isTerminal,
   openSettings,
   pathsFromUris,
   pickAndAdd,
@@ -56,6 +59,11 @@ const minImportWidth = 480
 const minTaskWidth = 350
 const maxTaskWidth = 760
 const taskWidthRatio = signal(0.38)
+const burnModes = [
+  { value: 'bilingual', title: '双语堆叠（原文上 / 译文下）' },
+  { value: 'translated', title: '仅译文' },
+  { value: 'original', title: '仅原文' },
+]
 
 function Header(props: { tasksOpen: boolean; openTasks: () => void }) {
   const compactWorkflow = () => windowSize().width < 900
@@ -153,9 +161,20 @@ function ProcessingRow() {
       </View>
       <Text class="text-xs text-muted-foreground">
         {state().processing === 'extract'
-          ? '只生成原文 SRT，无需模型服务'
+          ? '只生成原文字幕，无需模型服务'
           : '生成原文 / 译文 / 双语 · 需配置模型服务'}
       </Text>
+      <If when={state().burn && state().processing === 'translate'}>
+        <OptionField
+          label="烧录内容"
+          value={state().burn_mode}
+          items={burnModes}
+          onChange={value => workspace.setBurnMode(value)}
+        />
+      </If>
+      <If when={state().burn && state().processing === 'extract'}>
+        <Text class="text-xs text-muted-foreground">将烧录原文字幕</Text>
+      </If>
     </SectionCard>
   )
 }
@@ -305,8 +324,8 @@ function formatTaskLogs(logs: TaskLog[]) {
 }
 
 function SelectedBody(props: {
-  showLogs: boolean
-  toggleLogs: () => void
+  showProgress: boolean
+  toggleProgress: () => void
   close?: () => void
 }) {
   const task = () => selectedTask()
@@ -413,8 +432,8 @@ function SelectedBody(props: {
           />
         </If>
         <OutlineButton
-          label={props.showLogs ? '收起日志' : '查看日志'}
-          onPress={props.toggleLogs}
+          label={props.showProgress ? '收起进度' : '查看进度'}
+          onPress={props.toggleProgress}
         />
         <If when={burnedVideo()}>
           <OutlineButton
@@ -443,15 +462,15 @@ function SelectedBody(props: {
           </Text>
         </View>
       </If>
-      <If when={props.showLogs}>
+      <If when={props.showProgress}>
         <View class="gap-2">
           <View class="flex-row items-center justify-between gap-2">
             <Text class="text-xs font-medium text-muted-foreground">
-              任务日志（显示 {Math.min(taskLogs().length, 40)} /{' '}
+              任务进度（显示 {Math.min(taskLogs().length, 40)} /{' '}
               {taskLogs().length} 条）
             </Text>
             <OutlineButton
-              label="复制日志"
+              label="复制进度"
               disabled={!taskLogs().length}
               onPress={() => {
                 const text = formatTaskLogs(taskLogs())
@@ -461,7 +480,7 @@ function SelectedBody(props: {
           </View>
           <View class="rounded-md border border-border bg-muted p-3">
             <Text class="text-xs text-muted-foreground">
-              {recentLogText() || '暂无日志'}
+              {recentLogText() || '暂无进度记录'}
             </Text>
           </View>
         </View>
@@ -501,8 +520,22 @@ function TaskAction(props: {
   )
 }
 
+async function confirmTaskDeletion(title: string) {
+  const { action } = await AlertDialog.show({
+    title,
+    description: '是否同时删除任务生成的字幕、文稿或烧录视频？',
+    closeOnEscape: true,
+    actions: [
+      { id: 'cancel', label: '取消', role: 'cancel' },
+      { id: 'task', label: '仅删除任务' },
+      { id: 'artifacts', label: '删除任务和产物', role: 'destructive' },
+    ],
+  })
+  return action
+}
+
 function TasksPanel(props: { close?: () => void }) {
-  const logTaskId = signal<string | null>(null)
+  const progressTaskId = signal<string | null>(null)
   const empty = () => visibleTasks().length === 0
   return (
     <View class="flex-1 px-4 py-6">
@@ -515,7 +548,13 @@ function TasksPanel(props: { close?: () => void }) {
             <If when={!empty()}>
               <OutlineButton
                 label="清理已结束"
-                onPress={() => workspace.deleteFinished()}
+                disabled={!visibleTasks().some(task => isTerminal(task.status))}
+                onPress={async () => {
+                  const kind = state().kind
+                  const action = await confirmTaskDeletion('清理已结束的任务？')
+                  if (action === 'task' || action === 'artifacts')
+                    await workspace.deleteFinished(kind, action === 'artifacts')
+                }}
               />
             </If>
             <If when={props.close}>
@@ -543,7 +582,8 @@ function TasksPanel(props: { close?: () => void }) {
         >
           {task => {
             const selected = () => state().selected_id === task().id
-            const showLogs = () => selected() && logTaskId() === task().id
+            const showProgress = () =>
+              selected() && progressTaskId() === task().id
             const running = () => isRunning(task().status)
             const outputDir = () => task().output_artifacts?.output_directory
             const isDocument = () => task().kind === 'document'
@@ -553,9 +593,9 @@ function TasksPanel(props: { close?: () => void }) {
                 return current.output_artifacts?.polished_markdown
             }
             const videoPath = () => task().output_artifacts?.burned_video
-            const toggleLogs = () => {
+            const toggleProgress = () => {
               const id = task().id
-              logTaskId.set(showLogs() ? null : id)
+              progressTaskId.set(showProgress() ? null : id)
             }
             const statusColor = () =>
               task().status === 'failed'
@@ -571,7 +611,7 @@ function TasksPanel(props: { close?: () => void }) {
                   <Button
                     selected={selected()}
                     onPress={() => {
-                      logTaskId.set(null)
+                      progressTaskId.set(null)
                       workspace.selectTask(task().id)
                     }}
                     class="min-w-0 flex-1 gap-2 rounded-md px-3 py-3 focus-visible:outline-2 focus-visible:outline-ring"
@@ -656,9 +696,13 @@ function TasksPanel(props: { close?: () => void }) {
                       label="删除任务"
                       taskName={task().video_file.name}
                       destructive
-                      onPress={() => {
-                        if (logTaskId() === task().id) logTaskId.set(null)
-                        workspace.deleteTask(task().id)
+                      onPress={async () => {
+                        const { id, video_file } = task()
+                        const action = await confirmTaskDeletion(
+                          `删除任务「${video_file.name}」？`
+                        )
+                        if (action === 'task' || action === 'artifacts')
+                          await workspace.deleteTask(id, action === 'artifacts')
                       }}
                     />
                   </View>
@@ -666,8 +710,8 @@ function TasksPanel(props: { close?: () => void }) {
                 <If when={selected()}>
                   <SectionCard class="gap-3 p-4">
                     <SelectedBody
-                      showLogs={showLogs()}
-                      toggleLogs={toggleLogs}
+                      showProgress={showProgress()}
+                      toggleProgress={toggleProgress}
                       close={props.close}
                     />
                   </SectionCard>

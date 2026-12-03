@@ -222,22 +222,23 @@ impl Database {
     }
 
     pub fn delete_task(&self, task_id: &str) -> Result<(), String> {
-        self.conn
-            .execute(
-                "DELETE FROM transcription_segments WHERE task_id = ?1",
-                params![task_id],
-            )
+        let tx = self
+            .conn
+            .unchecked_transaction()
             .map_err(|err| err.to_string())?;
-        self.conn
-            .execute("DELETE FROM task_logs WHERE task_id = ?1", params![task_id])
+        tx.execute(
+            "DELETE FROM transcription_segments WHERE task_id = ?1",
+            params![task_id],
+        )
+        .map_err(|err| err.to_string())?;
+        tx.execute("DELETE FROM task_logs WHERE task_id = ?1", params![task_id])
             .map_err(|err| err.to_string())?;
-        self.conn
-            .execute(
-                "DELETE FROM translation_tasks WHERE id = ?1",
-                params![task_id],
-            )
-            .map_err(|err| err.to_string())?;
-        Ok(())
+        tx.execute(
+            "DELETE FROM translation_tasks WHERE id = ?1",
+            params![task_id],
+        )
+        .map_err(|err| err.to_string())?;
+        tx.commit().map_err(|err| err.to_string())
     }
 
     pub fn load_all(&self) -> Result<Vec<TranslationTask>, String> {

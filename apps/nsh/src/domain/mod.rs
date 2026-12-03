@@ -4,6 +4,7 @@ pub mod asr;
 pub mod checkpoint;
 pub mod command;
 pub mod db;
+pub mod diagnostics;
 pub mod download;
 pub mod ffmpeg;
 pub mod legacy_import;
