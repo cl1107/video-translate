@@ -2,6 +2,10 @@
 # 构建并安装 NSH 桌面应用与全局 vt CLI；不会关闭正在运行的实例或删除应用数据。
 set -euo pipefail
 
+# nsh package uses profile.runner with strip=true; macOS 27 dyld rejects those
+# proc-macro dylibs (rust-lang/rust#157750). Cargo.toml wins over .cargo/config.toml.
+export CARGO_PROFILE_RUNNER_STRIP="${CARGO_PROFILE_RUNNER_STRIP:-none}"
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 APP_DIR="${REPO_ROOT}/apps/nsh"

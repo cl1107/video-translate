@@ -31,15 +31,15 @@ jobs:
           }
           $rustBin >> $env:GITHUB_PATH
 
-      - name: Install NSH 0.8.0
+      - name: Install NSH 0.9.0
         shell: pwsh
         run: |
-          $archive = Join-Path $env:RUNNER_TOOL_CACHE 'nsh-0.8.0-windows-x86_64.zip'
+          $archive = Join-Path $env:RUNNER_TOOL_CACHE 'nsh-0.9.0-windows-x86_64.zip'
           if (!(Test-Path -LiteralPath $archive)) {
             $archive = Join-Path $env:RUNNER_TEMP 'nsh-windows-x86_64.zip'
-            Invoke-WebRequest -Uri 'https://github.com/longbridge/nsh/releases/download/v0.8.0/nsh-windows-x86_64.zip' -OutFile $archive -TimeoutSec 120
+            Invoke-WebRequest -Uri 'https://github.com/longbridge/nsh/releases/download/v0.9.0/nsh-windows-x86_64.zip' -OutFile $archive -TimeoutSec 120
           }
-          $checksum = 'fb6fcd2b3822572dfbfe55170c3b1013b41209948bc19a164e53e102bd5d5761'
+          $checksum = '2fded0e8d9634a81e4d9cabba297a7e1a17786664f318eb19851c873e856a8c4'
           if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $checksum) {
             throw 'NSH archive checksum mismatch'
           }

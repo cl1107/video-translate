@@ -1,3 +1,9 @@
 [profile.release]
 # macOS 27 dyld can reject binaries stripped by rustc (rust-lang/rust#157750).
 strip = "none"
+
+# nsh package uses profile.runner, which inherits release then sets strip = true
+# in the generated workspace. Cargo.toml wins over this table, so scripts export
+# CARGO_PROFILE_RUNNER_STRIP=none instead. Kept here as documentation.
+[profile.runner]
+strip = "none"

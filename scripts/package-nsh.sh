@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # 仅生成本地 NSH macOS arm64 分发产物，不创建 tag、不推送、不发布。
 set -euo pipefail
+# nsh package uses profile.runner with strip=true; macOS 27 dyld rejects those
+# proc-macro dylibs (rust-lang/rust#157750).
+export CARGO_PROFILE_RUNNER_STRIP="${CARGO_PROFILE_RUNNER_STRIP:-none}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "$REPO_ROOT"

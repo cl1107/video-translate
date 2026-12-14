@@ -7,7 +7,7 @@
     "dev:desktop:electron": "pnpm --filter video-translate dev",
     "dev:landing": "pnpm --filter @video-translate/landing dev",
     "build": "turbo run build --filter=@video-translate/landing",
-    "build:desktop": "nsh check apps/nsh && nsh package apps/nsh --target macos --out apps/nsh/.nsh/out",
+    "build:desktop": "env CARGO_PROFILE_RUNNER_STRIP=none nsh check apps/nsh && env CARGO_PROFILE_RUNNER_STRIP=none nsh package apps/nsh --target macos --out apps/nsh/.nsh/out",
     "build:desktop:electron": "pnpm --filter video-translate build",
     "build:landing": "pnpm --filter @video-translate/landing build",
     "lint": "turbo run lint && oxlint tests",
