@@ -223,7 +223,8 @@ jobs:
         shell: pwsh
         run: |
           $version = (Get-Content -LiteralPath 'apps/nsh/nsh.json' -Raw | ConvertFrom-Json).version
-          $cargo = (Get-Content -LiteralPath 'apps/nsh/Cargo.toml' -Raw) -match '^version = "([^"]+)"' ? $Matches[1] : ''
+          $cargoMatch = [regex]::Match((Get-Content -LiteralPath 'apps/nsh/Cargo.toml' -Raw), 'name = "nsh-app-video-translate"\s+version = "([^"]+)"')
+          $cargo = $cargoMatch.Success ? $cargoMatch.Groups[1].Value : ''
           if ($cargo -ne $version -or $env:RELEASE_TAG -ne "v$version") {
             throw 'Release tag, nsh.json and Cargo.toml versions must agree'
           }
