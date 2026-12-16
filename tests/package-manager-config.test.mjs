@@ -5,10 +5,7 @@ import { test } from 'vitest'
 const rootPackage = JSON.parse(await readFile('package.json', 'utf8'))
 const releaseWorkflow = await readFile('.github/workflows/release.yml', 'utf8')
 const pagesWorkflow = await readFile('.github/workflows/pages.yml', 'utf8')
-const windowsWorkflow = await readFile(
-  '.github/workflows/build-nsh-windows.yml',
-  'utf8'
-)
+const windowsWorkflow = await readFile('.github/workflows/release.yml', 'utf8')
 
 test('根工作区固定可用的 pnpm 11.17.0 供 Turbo 和本地 pnpm 解析', () => {
   assert.equal(rootPackage.packageManager, 'pnpm@11.17.0')

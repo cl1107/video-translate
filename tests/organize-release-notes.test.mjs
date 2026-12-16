@@ -236,7 +236,7 @@ test('prepareAndOrganize uses gitExec when notes empty and tag given', () => {
   assert.match(output, /### Bug Fixes 🐞/)
   assert.doesNotMatch(output, /chore\(release\)/)
   // 固定前言：精简包类型 + 未签名要点 + 文档链接
-  assert.match(output, /bundled-ffmpeg/)
+  assert.match(output, /macOS 文件名带/)
   assert.match(output, /slim/)
   assert.match(output, /ad hoc 签名/)
   assert.match(output, /cl1107\.github\.io\/video-translate\/docs/)
@@ -259,7 +259,8 @@ test('release preamble is applied idempotently', () => {
     'preamble appears once'
   )
   assert.equal(twice, once)
-  assert.match(RELEASE_NOTES_PREAMBLE, /bundled-ffmpeg/)
+  assert.match(RELEASE_NOTES_PREAMBLE, /macOS 文件名带/)
+  assert.match(RELEASE_NOTES_PREAMBLE, /Windows 文件名带/)
   assert.match(RELEASE_NOTES_PREAMBLE, /slim/)
   assert.match(RELEASE_NOTES_PREAMBLE, /xattr -dr com\.apple\.quarantine/)
   assert.match(RELEASE_NOTES_PREAMBLE, /未经 Apple 公证/)
@@ -320,7 +321,7 @@ test('CLI reads a file and prints organized markdown', async () => {
     assert.match(stdout, /### New Features 🎉/)
     assert.match(stdout, /### Bug Fixes 🐞/)
     assert.match(stdout, /\*\*Full Changelog\*\*: a\.\.\.b/)
-    assert.match(stdout, /bundled-ffmpeg/)
+    assert.match(stdout, /macOS 文件名带/)
     assert.match(stdout, /ad hoc 签名/)
     assert.match(stdout, /## What's Changed/)
   } finally {

@@ -4,6 +4,7 @@ export const APP_VERSION = '0.9.5'
 export const LEGACY_APP_VERSION = '0.8.2'
 export const nshReleaseUrl = `https://github.com/cl1107/video-translate/releases/tag/v${APP_VERSION}`
 export const nshDownloadUrl = `https://github.com/cl1107/video-translate/releases/download/v${APP_VERSION}/video-translate-v${APP_VERSION}-mac-arm64-nsh.zip`
+export const nshWindowsDownloadUrl = `https://github.com/cl1107/video-translate/releases/download/v${APP_VERSION}/video-translate-v${APP_VERSION}-win-x64-nsh.zip`
 export const nshChecksumUrl = `https://github.com/cl1107/video-translate/releases/download/v${APP_VERSION}/SHA256SUMS.txt`
 export const releaseUrl =
   'https://github.com/cl1107/video-translate/releases/tag/v0.8.2'

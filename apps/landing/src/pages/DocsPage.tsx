@@ -19,6 +19,7 @@ import {
   LEGACY_APP_VERSION,
   nshChecksumUrl,
   nshDownloadUrl,
+  nshWindowsDownloadUrl,
   nshReleaseUrl,
   releaseUrl,
   repositoryUrl,
@@ -164,7 +165,8 @@ export function DocsPage() {
               <ol className="docs-ordered">
                 <li>
                   下载 <a href={nshDownloadUrl}>macOS Apple Silicon 安装包</a>{' '}
-                  与 <a href={nshChecksumUrl}>SHA256SUMS.txt</a>。
+                  或 <a href={nshWindowsDownloadUrl}>Windows x64 安装包</a>
+                  ，以及 <a href={nshChecksumUrl}>SHA256SUMS.txt</a>。
                 </li>
                 <li>在下载目录核对 SHA256 校验和，通过后解压 ZIP。</li>
                 <li>
@@ -345,8 +347,8 @@ pnpm install:local --open`}
             <section id="packages" className="docs-section">
               <h2>旧版数据与历史 Electron 安装包</h2>
               <p>
-                当前 NSH 安装包面向 macOS Apple Silicon。如需 Windows、Linux 或
-                Intel Mac 安装包，请前往{' '}
+                当前 NSH 安装包面向 macOS Apple Silicon 与 Windows x64。如需
+                Linux 或 Intel Mac 安装包，请前往{' '}
                 <a href={releaseUrl}>历史 Electron v{LEGACY_APP_VERSION}</a>{' '}
                 获取对应的 bundled-ffmpeg 或 slim 构建。
               </p>

@@ -8,7 +8,7 @@ import { test } from 'vitest'
 const workflow = await readFile('.github/workflows/release.yml', 'utf8')
 const execFileAsync = promisify(execFile)
 
-test('默认发布工作流只构建 NSH macOS arm64，历史 Electron 必须显式选择', async () => {
+test('默认发布工作流构建 NSH macOS 与 Windows，历史 Electron 不再发布', async () => {
   assert.match(
     workflow,
     /NSH_MACOS_SELF_HOSTED == 'true' && 'video-translate-macos' \|\| 'macos-15'/
@@ -16,16 +16,13 @@ test('默认发布工作流只构建 NSH macOS arm64，历史 Electron 必须显
   assert.match(workflow, /pnpm make:release/)
   assert.match(workflow, /nsh test apps\/nsh/)
   assert.match(workflow, /apps\/nsh\/\.nsh\/release\/v\*\/\*\.zip/)
+  assert.match(workflow, /apps\/nsh\/\.nsh\/out-windows\/\*\.zip/)
+  assert.match(workflow, /needs:\s*\n\s*- build\s*\n\s*- build-windows/)
+  assert.match(workflow, /pattern: release-nsh-\*/)
   assert.doesNotMatch(
     workflow,
-    /electron-builder|build:ci|windows-2025|ubuntu-24.04.*build/
+    /electron-builder|build:ci|ubuntu-24\.04.*build/
   )
-  const legacy = await readFile(
-    '.github/workflows/release-electron.yml',
-    'utf8'
-  )
-  assert.match(legacy, /workflow_dispatch:/)
-  assert.doesNotMatch(legacy, /^  push:/m)
 })
 
 test('NSH 发布验证实际产品版本，固定稳定工具链，禁止 Electron postinstall', () => {
@@ -72,7 +69,7 @@ test('固定 Release 前言说明 NSH 安装、依赖与历史 Electron 包边�
   assert.match(preamble, /bundled-ffmpeg/)
   assert.match(preamble, /slim/)
   assert.match(preamble, /xattr -dr com\.apple\.quarantine/)
-  assert.match(preamble, /NSH 原生 macOS arm64/)
+  assert.match(preamble, /NSH 原生 macOS arm64 \/ Windows x64/)
   assert.match(preamble, /FFmpeg.*单独安装/)
   assert.match(preamble, /历史 v0\.8\.2/)
   assert.match(preamble, /SHA256SUMS/)

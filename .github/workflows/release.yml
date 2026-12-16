@@ -147,9 +147,176 @@ jobs:
           retention-days: 3
           compression-level: 0
 
+  build-windows:
+    name: Build NSH Windows x64
+    runs-on: ${{ vars.NSH_WINDOWS_SELF_HOSTED == 'true' && 'video-translate-windows' || 'windows-2025' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+
+      - name: Use the runner's Rust toolchain
+        if: vars.NSH_WINDOWS_SELF_HOSTED == 'true'
+        shell: pwsh
+        run: |
+          $rustBin = Join-Path $env:RUNNER_TOOL_CACHE 'rust/bin'
+          if (!(Test-Path -LiteralPath (Join-Path $rustBin 'cargo.exe'))) {
+            throw "Install the Windows Rust toolchain in $env:RUNNER_TOOL_CACHE/rust before enabling this runner."
+          }
+          $rustBin >> $env:GITHUB_PATH
+
+      - name: Set up Node.js
+        if: vars.NSH_WINDOWS_SELF_HOSTED != 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Set up pnpm
+        if: vars.NSH_WINDOWS_SELF_HOSTED != 'true'
+        shell: pwsh
+        run: npm install --global pnpm@11.17.0
+
+      - name: Use persistent Node and pnpm
+        if: vars.NSH_WINDOWS_SELF_HOSTED == 'true'
+        shell: pwsh
+        run: |
+          $nodeVersion = '22.22.0'
+          $pnpmVersion = '11.17.0'
+          $nodeDir = Join-Path $env:RUNNER_TOOL_CACHE "node/$nodeVersion"
+          $pnpmDir = Join-Path $env:RUNNER_TOOL_CACHE "pnpm/$pnpmVersion"
+          $storeDir = Join-Path $env:RUNNER_TOOL_CACHE 'pnpm/store'
+          $nodeExe = Join-Path $nodeDir 'node.exe'
+          New-Item -ItemType Directory -Force -Path $storeDir | Out-Null
+          New-Item -ItemType Directory -Force -Path (Split-Path -Parent $nodeDir) | Out-Null
+          if (!(Test-Path -LiteralPath $nodeExe)) {
+            Write-Host "Installing Node $nodeVersion into $nodeDir"
+            $zip = Join-Path $env:RUNNER_TEMP "node-v$nodeVersion-win-x64.zip"
+            curl.exe -L --fail --retry 3 --retry-all-errors --connect-timeout 30 --max-time 600 -o $zip "https://nodejs.org/dist/v$nodeVersion/node-v$nodeVersion-win-x64.zip"
+            tar.exe -xf $zip -C $env:RUNNER_TEMP
+            $extracted = Join-Path $env:RUNNER_TEMP "node-v$nodeVersion-win-x64"
+            if (Test-Path -LiteralPath $nodeDir) { Remove-Item -Recurse -Force $nodeDir }
+            Move-Item -LiteralPath $extracted -Destination $nodeDir
+          } else {
+            Write-Host "Reusing Node $nodeVersion from $nodeDir"
+          }
+          $nodeDir >> $env:GITHUB_PATH
+          $env:PATH = "$nodeDir;$env:PATH"
+          $pnpmCmd = Join-Path $pnpmDir 'pnpm.cmd'
+          if (!(Test-Path -LiteralPath $pnpmCmd)) {
+            Write-Host "Installing pnpm $pnpmVersion into $pnpmDir"
+            New-Item -ItemType Directory -Force -Path $pnpmDir | Out-Null
+            npm.cmd install --global --prefix $pnpmDir "pnpm@$pnpmVersion"
+          } else {
+            Write-Host "Reusing pnpm $pnpmVersion from $pnpmDir"
+          }
+          $pnpmDir >> $env:GITHUB_PATH
+          "npm_config_store_dir=$storeDir" >> $env:GITHUB_ENV
+          node.exe --version
+          & $pnpmCmd --version
+
+      - name: Verify release version
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        shell: pwsh
+        run: |
+          $version = (Get-Content -LiteralPath 'apps/nsh/nsh.json' -Raw | ConvertFrom-Json).version
+          $cargo = (Get-Content -LiteralPath 'apps/nsh/Cargo.toml' -Raw) -match '^version = "([^"]+)"' ? $Matches[1] : ''
+          if ($cargo -ne $version -or $env:RELEASE_TAG -ne "v$version") {
+            throw 'Release tag, nsh.json and Cargo.toml versions must agree'
+          }
+
+      - name: Install NSH 0.9.0
+        shell: pwsh
+        run: |
+          $version = '0.9.0'
+          $checksum = '2fded0e8d9634a81e4d9cabba297a7e1a17786664f318eb19851c873e856a8c4'
+          $toolDir = Join-Path $env:RUNNER_TOOL_CACHE "nsh/$version"
+          $nshBin = Join-Path $toolDir 'nsh/bin'
+          if (Test-Path -LiteralPath (Join-Path $nshBin 'nsh.exe')) {
+            Write-Host "Reusing NSH $version from $toolDir"
+            $nshBin >> $env:GITHUB_PATH
+            exit 0
+          }
+
+          $archive = Join-Path $env:RUNNER_TOOL_CACHE "nsh-$version-windows-x86_64.zip"
+          if (!(Test-Path -LiteralPath $archive)) {
+            Write-Host "Downloading NSH $version into $archive"
+            New-Item -ItemType Directory -Force -Path $env:RUNNER_TOOL_CACHE | Out-Null
+            $tmp = Join-Path $env:RUNNER_TEMP 'nsh-windows-x86_64.zip'
+            curl.exe -L --fail --retry 3 --retry-all-errors --connect-timeout 30 --max-time 600 -o $tmp 'https://github.com/longbridge/nsh/releases/download/v0.9.0/nsh-windows-x86_64.zip'
+            if ((Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash -ne $checksum) {
+              throw 'NSH archive checksum mismatch'
+            }
+            Move-Item -LiteralPath $tmp -Destination $archive -Force
+          } else {
+            Write-Host "Reusing NSH archive $archive"
+            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $checksum) {
+              throw 'NSH archive checksum mismatch'
+            }
+          }
+
+          New-Item -ItemType Directory -Force -Path $toolDir | Out-Null
+          tar.exe -xf $archive -C $toolDir
+          if (!(Test-Path -LiteralPath (Join-Path $nshBin 'nsh.exe'))) {
+            throw "NSH $version extract did not produce nsh.exe"
+          }
+          $nshBin >> $env:GITHUB_PATH
+
+      - name: Verify native build tools
+        shell: pwsh
+        run: |
+          rustc --version
+          cargo --version
+          nsh --version
+
+      - name: Install dependencies
+        shell: pwsh
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Run NSH tests
+        shell: pwsh
+        run: nsh test apps/nsh
+
+      - name: Build Windows package
+        shell: pwsh
+        run: |
+          $lockfile = Get-Content -LiteralPath 'apps/nsh/Cargo.lock' -Raw
+          if ($lockfile -match 'name = "sherpa-onnx-sys"\r?\nversion = "([^"]+)"') {
+            $sherpaDir = Join-Path $env:RUNNER_TOOL_CACHE 'sherpa-onnx'
+            $sherpaArchive = Join-Path $sherpaDir "sherpa-onnx-v$($Matches[1])-win-x64-static-MT-Release-lib.tar.bz2"
+            if (Test-Path -LiteralPath $sherpaArchive) {
+              $env:SHERPA_ONNX_ARCHIVE_DIR = $sherpaDir
+            }
+          }
+          nsh --version
+          nsh package apps/nsh --target windows --out apps/nsh/.nsh/out-windows
+
+      - name: Rename Windows package
+        shell: pwsh
+        run: |
+          $version = (Get-Content -LiteralPath 'apps/nsh/nsh.json' -Raw | ConvertFrom-Json).version
+          $source = Get-ChildItem -LiteralPath 'apps/nsh/.nsh/out-windows' -Filter '*.zip' | Select-Object -First 1
+          if (!$source) { throw 'NSH did not produce a Windows zip archive' }
+          $destination = "apps/nsh/.nsh/out-windows/video-translate-v$version-win-x64-nsh.zip"
+          Move-Item -LiteralPath $source.FullName -Destination $destination -Force
+
+      - name: Upload release packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-nsh-windows-x64
+          path: apps/nsh/.nsh/out-windows/*.zip
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
   publish:
     name: Publish GitHub Release
-    needs: build
+    needs:
+      - build
+      - build-windows
     runs-on: ubuntu-24.04
     permissions:
       contents: write
