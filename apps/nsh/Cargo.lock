@@ -2117,7 +2117,7 @@ dependencies = [
 
 [[package]]
 name = "nsh-app-video-translate"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "chrono",
  "dirs",
