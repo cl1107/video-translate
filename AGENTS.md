@@ -166,7 +166,7 @@ SQLite 数据库使用以下主要表：
 
 ## Design Context
 
-UI / 设计工作请先读对应应用的产品与视觉上下文（Impeccable）：
+UI / 设计工作请先读对应应用的产品与视觉上下文：
 
 | 应用   | Register | PRODUCT                   | DESIGN                   |
 | ------ | -------- | ------------------------- | ------------------------ |
@@ -174,7 +174,6 @@ UI / 设计工作请先读对应应用的产品与视觉上下文（Impeccable�
 | 官网   | brand    | `apps/landing/PRODUCT.md` | `apps/landing/DESIGN.md` |
 
 - **North stars:** desktop = _The Quiet Workbench_；landing = _The Acid Studio_
-- **Live 配置:** `apps/desktop/.impeccable/live/config.json`、`apps/landing/.impeccable/live/config.json`
-- 命令入口：`$impeccable`（需指定 target 应用）。设计相关原则与 anti-references 以 PRODUCT/DESIGN 为准，勿与实现细节混写。
+- 设计相关原则与 anti-references 以 PRODUCT/DESIGN 为准，勿与实现细节混写。不要安装或使用 Impeccable。
 
 Agent 通过 CLI 执行翻译 / 转录 / 文稿时，使用 skill `video-translate-cli`（`.agents/skills/video-translate-cli/SKILL.md`）。
