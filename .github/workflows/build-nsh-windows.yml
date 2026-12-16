@@ -54,6 +54,7 @@ jobs:
           $storeDir = Join-Path $env:RUNNER_TOOL_CACHE 'pnpm/store'
           $nodeExe = Join-Path $nodeDir 'node.exe'
           New-Item -ItemType Directory -Force -Path $storeDir | Out-Null
+          New-Item -ItemType Directory -Force -Path (Split-Path -Parent $nodeDir) | Out-Null
           if (!(Test-Path -LiteralPath $nodeExe)) {
             Write-Host "Installing Node $nodeVersion into $nodeDir"
             $zip = Join-Path $env:RUNNER_TEMP "node-v$nodeVersion-win-x64.zip"
