@@ -34,17 +34,39 @@ jobs:
       - name: Install NSH 0.9.0
         shell: pwsh
         run: |
-          $archive = Join-Path $env:RUNNER_TOOL_CACHE 'nsh-0.9.0-windows-x86_64.zip'
-          if (!(Test-Path -LiteralPath $archive)) {
-            $archive = Join-Path $env:RUNNER_TEMP 'nsh-windows-x86_64.zip'
-            Invoke-WebRequest -Uri 'https://github.com/longbridge/nsh/releases/download/v0.9.0/nsh-windows-x86_64.zip' -OutFile $archive -TimeoutSec 120
-          }
+          $version = '0.9.0'
           $checksum = '2fded0e8d9634a81e4d9cabba297a7e1a17786664f318eb19851c873e856a8c4'
-          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $checksum) {
-            throw 'NSH archive checksum mismatch'
+          $toolDir = Join-Path $env:RUNNER_TOOL_CACHE "nsh/$version"
+          $nshBin = Join-Path $toolDir 'nsh/bin'
+          if (Test-Path -LiteralPath (Join-Path $nshBin 'nsh.exe')) {
+            Write-Host "Reusing NSH $version from $toolDir"
+            $nshBin >> $env:GITHUB_PATH
+            exit 0
           }
-          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
-          Join-Path $env:RUNNER_TEMP 'nsh/bin' >> $env:GITHUB_PATH
+
+          $archive = Join-Path $env:RUNNER_TOOL_CACHE "nsh-$version-windows-x86_64.zip"
+          if (!(Test-Path -LiteralPath $archive)) {
+            Write-Host "Downloading NSH $version into $archive"
+            New-Item -ItemType Directory -Force -Path $env:RUNNER_TOOL_CACHE | Out-Null
+            $tmp = Join-Path $env:RUNNER_TEMP 'nsh-windows-x86_64.zip'
+            curl.exe -L --fail --retry 3 --retry-all-errors --connect-timeout 30 --max-time 600 -o $tmp 'https://github.com/longbridge/nsh/releases/download/v0.9.0/nsh-windows-x86_64.zip'
+            if ((Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash -ne $checksum) {
+              throw 'NSH archive checksum mismatch'
+            }
+            Move-Item -LiteralPath $tmp -Destination $archive -Force
+          } else {
+            Write-Host "Reusing NSH archive $archive"
+            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $checksum) {
+              throw 'NSH archive checksum mismatch'
+            }
+          }
+
+          New-Item -ItemType Directory -Force -Path $toolDir | Out-Null
+          tar.exe -xf $archive -C $toolDir
+          if (!(Test-Path -LiteralPath (Join-Path $nshBin 'nsh.exe'))) {
+            throw "NSH $version extract did not produce nsh.exe"
+          }
+          $nshBin >> $env:GITHUB_PATH
 
       - name: Build Windows package
         shell: pwsh
