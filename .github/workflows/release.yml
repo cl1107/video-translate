@@ -17,7 +17,7 @@ permissions:
 jobs:
   build:
     name: Build NSH macOS arm64
-    runs-on: macos-15
+    runs-on: ${{ vars.NSH_MACOS_SELF_HOSTED == 'true' && 'video-translate-macos' || 'macos-15' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -44,7 +44,28 @@ jobs:
             console.error('Release tag, nsh.json and Cargo.toml versions must agree'); process.exit(1);
           }"
 
+      - name: Use the runner's native toolchain
+        if: vars.NSH_MACOS_SELF_HOSTED == 'true'
+        run: |
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+          PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
+          rust_bin="${RUNNER_TOOL_CACHE}/rust/bin"
+          if [[ -x "$rust_bin/cargo" ]]; then
+            echo "$rust_bin" >> "$GITHUB_PATH"
+            PATH="$rust_bin:$PATH"
+          fi
+          if ! command -v cargo >/dev/null; then
+            echo "Install the macOS Rust toolchain before enabling this runner." >&2
+            exit 1
+          fi
+          if ! command -v nsh >/dev/null; then
+            echo "Install nsh 0.9.0 to ~/.local/bin before enabling this runner." >&2
+            exit 1
+          fi
+
       - name: Install NSH stable toolchain
+        if: vars.NSH_MACOS_SELF_HOSTED != 'true'
         env:
           NSH_VERSION: v0.9.0
         run: |

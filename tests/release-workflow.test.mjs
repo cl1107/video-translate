@@ -9,7 +9,10 @@ const workflow = await readFile('.github/workflows/release.yml', 'utf8')
 const execFileAsync = promisify(execFile)
 
 test('默认发布工作流只构建 NSH macOS arm64，历史 Electron 必须显式选择', async () => {
-  assert.match(workflow, /runs-on: macos-15/)
+  assert.match(
+    workflow,
+    /NSH_MACOS_SELF_HOSTED == 'true' && 'video-translate-macos' \|\| 'macos-15'/
+  )
   assert.match(workflow, /pnpm make:release/)
   assert.match(workflow, /nsh test apps\/nsh/)
   assert.match(workflow, /apps\/nsh\/\.nsh\/release\/v\*\/\*\.zip/)
