@@ -5,23 +5,40 @@ import { test } from 'vitest'
 const rootPackage = JSON.parse(await readFile('package.json', 'utf8'))
 const releaseWorkflow = await readFile('.github/workflows/release.yml', 'utf8')
 const pagesWorkflow = await readFile('.github/workflows/pages.yml', 'utf8')
+const windowsWorkflow = await readFile(
+  '.github/workflows/build-nsh-windows.yml',
+  'utf8'
+)
 
 test('根工作区固定可用的 pnpm 11.17.0 供 Turbo 和本地 pnpm 解析', () => {
   assert.equal(rootPackage.packageManager, 'pnpm@11.17.0')
 })
 
 test('发布工作流显式固定与根配置一致的 pnpm 版本', () => {
-  const setupStep = releaseWorkflow.match(
-    /- name: Set up pnpm[\s\S]*?(?=\n\s+- name:)/
-  )
-
-  assert.ok(setupStep, '缺少 Set up pnpm 步骤')
   assert.match(
     releaseWorkflow,
-    /- name: Set up pnpm\n\s+run: npm install --global pnpm@11\.17\.0/
+    /- name: Set up pnpm\n\s+if: vars\.NSH_MACOS_SELF_HOSTED != 'true'\n\s+run: npm install --global pnpm@11\.17\.0/
   )
   assert.doesNotMatch(releaseWorkflow, /pnpm\/action-setup/)
   assert.match(releaseWorkflow, /^\s+package-manager-cache: false$/m)
+})
+
+test('本机 macOS runner 把 Node 22 和 pnpm 11.17.0 缓存在 TOOL_CACHE', () => {
+  assert.match(releaseWorkflow, /Use persistent Node and pnpm/)
+  assert.match(releaseWorkflow, /NODE_VERSION=22\.22\.0/)
+  assert.match(releaseWorkflow, /PNPM_VERSION=11\.17\.0/)
+  assert.match(releaseWorkflow, /RUNNER_TOOL_CACHE\}\/node/)
+  assert.match(releaseWorkflow, /RUNNER_TOOL_CACHE\}\/pnpm/)
+  assert.match(releaseWorkflow, /npm_config_store_dir/)
+})
+
+test('本机 Windows runner 把 Node 22 和 pnpm 11.17.0 缓存在 TOOL_CACHE', () => {
+  assert.match(windowsWorkflow, /Use persistent Node and pnpm/)
+  assert.match(windowsWorkflow, /nodeVersion = '22\.22\.0'/)
+  assert.match(windowsWorkflow, /pnpmVersion = '11\.17\.0'/)
+  assert.match(windowsWorkflow, /Join-Path \$env:RUNNER_TOOL_CACHE "node/)
+  assert.match(windowsWorkflow, /Join-Path \$env:RUNNER_TOOL_CACHE "pnpm/)
+  assert.match(windowsWorkflow, /npm_config_store_dir/)
 })
 
 test('Pages 工作流在安装 pnpm 后缓存 store，且不启用 setup-node 自动缓存', () => {

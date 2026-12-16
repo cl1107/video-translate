@@ -31,6 +31,55 @@ jobs:
           }
           $rustBin >> $env:GITHUB_PATH
 
+      - name: Set up Node.js
+        if: vars.NSH_WINDOWS_SELF_HOSTED != 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Set up pnpm
+        if: vars.NSH_WINDOWS_SELF_HOSTED != 'true'
+        shell: pwsh
+        run: npm install --global pnpm@11.17.0
+
+      - name: Use persistent Node and pnpm
+        if: vars.NSH_WINDOWS_SELF_HOSTED == 'true'
+        shell: pwsh
+        run: |
+          $nodeVersion = '22.22.0'
+          $pnpmVersion = '11.17.0'
+          $nodeDir = Join-Path $env:RUNNER_TOOL_CACHE "node/$nodeVersion"
+          $pnpmDir = Join-Path $env:RUNNER_TOOL_CACHE "pnpm/$pnpmVersion"
+          $storeDir = Join-Path $env:RUNNER_TOOL_CACHE 'pnpm/store'
+          $nodeExe = Join-Path $nodeDir 'node.exe'
+          New-Item -ItemType Directory -Force -Path $storeDir | Out-Null
+          if (!(Test-Path -LiteralPath $nodeExe)) {
+            Write-Host "Installing Node $nodeVersion into $nodeDir"
+            $zip = Join-Path $env:RUNNER_TEMP "node-v$nodeVersion-win-x64.zip"
+            curl.exe -L --fail --retry 3 --retry-all-errors --connect-timeout 30 --max-time 600 -o $zip "https://nodejs.org/dist/v$nodeVersion/node-v$nodeVersion-win-x64.zip"
+            tar.exe -xf $zip -C $env:RUNNER_TEMP
+            $extracted = Join-Path $env:RUNNER_TEMP "node-v$nodeVersion-win-x64"
+            if (Test-Path -LiteralPath $nodeDir) { Remove-Item -Recurse -Force $nodeDir }
+            Move-Item -LiteralPath $extracted -Destination $nodeDir
+          } else {
+            Write-Host "Reusing Node $nodeVersion from $nodeDir"
+          }
+          $nodeDir >> $env:GITHUB_PATH
+          $env:PATH = "$nodeDir;$env:PATH"
+          $pnpmCmd = Join-Path $pnpmDir 'pnpm.cmd'
+          if (!(Test-Path -LiteralPath $pnpmCmd)) {
+            Write-Host "Installing pnpm $pnpmVersion into $pnpmDir"
+            New-Item -ItemType Directory -Force -Path $pnpmDir | Out-Null
+            npm.cmd install --global --prefix $pnpmDir "pnpm@$pnpmVersion"
+          } else {
+            Write-Host "Reusing pnpm $pnpmVersion from $pnpmDir"
+          }
+          $pnpmDir >> $env:GITHUB_PATH
+          "npm_config_store_dir=$storeDir" >> $env:GITHUB_ENV
+          node.exe --version
+          & $pnpmCmd --version
+
       - name: Install NSH 0.9.0
         shell: pwsh
         run: |

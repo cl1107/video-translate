@@ -49,6 +49,7 @@ test('默认 release 命令仅生成本地 NSH 产物', async () => {
 test('发布工作流使用固定版本的 GitHub Actions', () => {
   assert.match(workflow, /uses: actions\/checkout@v7/)
   assert.match(workflow, /uses: actions\/setup-node@v7/)
+  assert.match(workflow, /uses: actions\/cache@v6/)
   assert.match(workflow, /uses: actions\/upload-artifact@v7/)
   assert.match(workflow, /uses: actions\/download-artifact@v8/)
 })
