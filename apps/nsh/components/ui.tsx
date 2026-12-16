@@ -11,9 +11,8 @@ import {
   Slider,
   Switch,
 } from 'nsh/base'
-import { setColorScheme } from 'nsh'
 import logo from '../assets/logo.png'
-import { state, workspace } from '../store'
+import { appearanceMode, setAppearance, state, workspace } from '../store'
 
 const iconPaths: Record<string, string> = {
   check: 'M5 12l4 4L19 6',
@@ -330,12 +329,11 @@ export function SectionCard(props: { children?: JSX.Element; class?: string }) {
 
 export function ThemeButton() {
   const modes = ['system', 'light', 'dark'] as const
-  let index = 0
   return (
     <Button
       onPress={() => {
-        index = (index + 1) % modes.length
-        setColorScheme(modes[index])
+        const index = modes.indexOf(appearanceMode())
+        setAppearance(modes[(index + 1) % modes.length])
       }}
       class="h-8 w-8 items-center justify-center rounded-md hover:bg-muted active:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
       accessibilityLabel="外观"

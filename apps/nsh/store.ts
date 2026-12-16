@@ -1,8 +1,16 @@
-import { signal } from 'nsh'
+import { setColorScheme, signal } from 'nsh'
 import { Workspace } from 'video-translate/native'
 import type { Snapshot, TaskKind, TranslationTask } from './types'
 
+export type AppearanceMode = 'system' | 'light' | 'dark'
+
 export const workspace = new Workspace()
+export const appearanceMode = signal<AppearanceMode>('system')
+
+export function setAppearance(mode: AppearanceMode) {
+  appearanceMode.set(mode)
+  setColorScheme(mode)
+}
 
 const snap = signal(workspace.snapshot() as Snapshot)
 let messageTimer: ReturnType<typeof setTimeout> | undefined

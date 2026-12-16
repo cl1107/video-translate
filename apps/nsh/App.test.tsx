@@ -32,6 +32,21 @@ test('saves the default subtitle format and subtitle color', async () => {
   workspace.dispose()
 })
 
+test('marks the current appearance in settings', async () => {
+  const { app } = await start()
+  await app.press('设置')
+  await app.waitFor('常规设置')
+  expect(app.accessibility('id:theme-system')?.selected).toBe(true)
+  expect(app.accessibility('id:theme-light')?.selected).toBe(false)
+  expect(app.accessibility('id:theme-dark')?.selected).toBe(false)
+  await app.press('id:theme-dark')
+  expect(app.accessibility('id:theme-dark')?.selected).toBe(true)
+  expect(app.accessibility('id:theme-system')?.selected).toBe(false)
+  await app.press('id:theme-light')
+  expect(app.accessibility('id:theme-light')?.selected).toBe(true)
+  expect(app.accessibility('id:theme-dark')?.selected).toBe(false)
+})
+
 test('shows the workbench', async () => {
   const { app } = await start()
   expect(app.texts()).toContain('视频翻译助手')

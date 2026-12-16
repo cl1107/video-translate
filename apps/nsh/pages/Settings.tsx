@@ -1,6 +1,5 @@
 import { Scroll, Text, View, signal } from 'nsh'
 import { AlertDialog } from 'nsh/base'
-import { setColorScheme } from 'nsh'
 import { SubtitleColorField } from '../components/SubtitleColorField'
 import {
   AutocompleteField,
@@ -16,8 +15,10 @@ import {
   ThemeButton,
 } from '../components/ui'
 import {
+  appearanceMode,
   patchSettings,
   selectedService,
+  setAppearance,
   settingsCategory,
   state,
   workspace,
@@ -333,17 +334,23 @@ export function SettingsPage() {
                   <View class="flex-row items-center justify-between">
                     <Text class="text-sm text-foreground">主题</Text>
                     <View class="flex-row gap-1 rounded-lg bg-muted p-1">
-                      <OutlineButton
+                      <GhostButton
+                        testID="theme-light"
                         label="浅色"
-                        onPress={() => setColorScheme('light')}
+                        selected={appearanceMode() === 'light'}
+                        onPress={() => setAppearance('light')}
                       />
-                      <OutlineButton
+                      <GhostButton
+                        testID="theme-dark"
                         label="暗色"
-                        onPress={() => setColorScheme('dark')}
+                        selected={appearanceMode() === 'dark'}
+                        onPress={() => setAppearance('dark')}
                       />
-                      <OutlineButton
+                      <GhostButton
+                        testID="theme-system"
                         label="跟随系统"
-                        onPress={() => setColorScheme('system')}
+                        selected={appearanceMode() === 'system'}
+                        onPress={() => setAppearance('system')}
                       />
                     </View>
                   </View>
