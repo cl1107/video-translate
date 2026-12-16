@@ -47,9 +47,10 @@ jobs:
       - name: Use the runner's native toolchain
         if: vars.NSH_MACOS_SELF_HOSTED == 'true'
         run: |
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
-          PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
+          PATH="$HOME/.cargo/bin:$HOME/.local/bin:/opt/homebrew/bin:$PATH"
           rust_bin="${RUNNER_TOOL_CACHE}/rust/bin"
           if [[ -x "$rust_bin/cargo" ]]; then
             echo "$rust_bin" >> "$GITHUB_PATH"
